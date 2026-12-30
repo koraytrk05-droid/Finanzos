@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<!-- Sicherheitsregel: Der Browser darf ausschließlich mit der eigenen Adresse sprechen. Finanzdaten können die App so nicht verlassen. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; manifest-src 'self'; worker-src 'self'; form-action 'none'; base-uri 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex, nofollow">
+<meta name="format-detection" content="telephone=no, date=no, address=no, email=no">
+<title>Finanzos</title>
+<meta name="description" content="Persönliche Finanz-App. Alle Daten bleiben auf deinem Gerät.">
+<meta name="theme-color" content="#16382B">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Finanzos">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" type="image/png" href="icon-192.png">
+<script src="boot.js"></script>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="splash"><img src="icon-192.png" alt="" width="84" height="84"><p>Finanzos</p></div>
+<div id="app" hidden>
+  <div class="bar" id="bar"></div>
+  <header class="top" id="top"></header>
+  <main id="main" tabindex="-1"></main>
+  <nav class="dock" id="dock" aria-label="Hauptnavigation"></nav>
+</div>
+<div id="toast" role="status" aria-live="polite"></div>
+<noscript>Finanzos braucht JavaScript. Schalte es in den Safari-Einstellungen ein.</noscript>
+<script type="module" src="app.js"></script>
+</body>
+</html>

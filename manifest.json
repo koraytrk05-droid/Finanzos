@@ -1,0 +1,19 @@
+{
+  "name": "Finanzos",
+  "short_name": "Finanzos",
+  "description": "Persönliche Finanz-App. Alle Daten bleiben auf deinem Gerät.",
+  "lang": "de",
+  "id": "./",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#16382B",
+  "theme_color": "#16382B",
+  "categories": ["finance"],
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
