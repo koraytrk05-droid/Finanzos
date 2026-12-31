@@ -2,9 +2,9 @@
    Speichert nur den Programmcode, niemals Finanzdaten.
    Wichtig bei jeder Änderung an einer Datei: VERSION hochzählen, sonst zeigt das iPhone weiter die alte Fassung. */
 
-const VERSION = '1.0.0';
+const VERSION = '2.0.0';
 const CACHE = 'finanzos-' + VERSION;
-const FILES = ['./', 'index.html', 'boot.js', 'styles.css', 'app.js', 'util.js', 'data.js', 'db.js', 'store.js', 'engine.js', 'parser.js', 'assistant.js', 'bridge.js', 'charts.js', 'icons.js', 'views.js', 'forms.js', 'manifest.json', 'icon-180.png', 'icon-192.png', 'icon-512.png'];
+const FILES = ['./', 'index.html', 'boot.js', 'styles.css', 'app.js', 'util.js', 'data.js', 'db.js', 'store.js', 'engine.js', 'parser.js', 'assistant.js', 'charts.js', 'icons.js', 'views.js', 'forms.js', 'fx.js', 'hud.js', 'buy.js', 'coach.js', 'bank.js', 'lock.js', 'lockui.js', 'options.js', 'manifest.json', 'icon-180.png', 'icon-192.png', 'icon-512.png'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES.map((f) => new Request(f, { cache: 'reload' })))));

@@ -443,3 +443,51 @@ export function goalStatus(S, g, today) {
   const state = done ? 'done' : g.date && g.date <= today ? 'late' : !eta ? 'none' : g.date ? (eta <= g.date ? 'track' : 'behind') : 'track';
   return { saved, left, ratio: g.target ? Math.max(0, Math.min(1, saved / g.target)) : 0, done, rate: Math.round(rate), basis, eta, needed, state, account: acc || null };
 }
+
+/* ---------- Heute übrig ---------- */
+
+/* Nächster größerer Geldeingang, damit „bis zum Gehalt“ gerechnet werden kann */
+export function nextIncome(S, today, days = 40) {
+  const ids = new Set(liquidAccounts(S).map((a) => a.id));
+  const l = upcoming(S, addDays(today, 1), addDays(today, days)).filter((x) => x.type === 'income' && x.date > today && ids.has(x.accountId));
+  const top = Math.max(0, ...l.map((x) => x.amount));
+  return l.find((x) => x.amount >= top * 0.5) || null;
+}
+
+export const spentOn = (S, date) => sum(S.transactions.filter((t) => t.type === 'expense' && t.date === date && !t.contractId && !t.recurringId), (t) => t.amount);
+
+/* Wie viel darf heute noch weg? Geld auf Alltagskonten minus Geplantes minus Puffer, verteilt auf die Tage bis zum nächsten Geldeingang.
+   Ein Monatsbudget oder ein eigenes Tageslimit begrenzt zusätzlich. */
+export function allowance(S, today) {
+  const set = S.settings, acc = liquidAccounts(S), ids = new Set(acc.map((a) => a.id));
+  const inc = nextIncome(S, today), end = inc ? addDays(inc.date, -1) : monthEnd(ymOf(today)), days = Math.max(1, daysBetween(today, end) + 1);
+  const planned = sum(upcoming(S, today, end).filter((x) => ids.has(x.accountId) && (x.type === 'expense' || (x.type === 'transfer' && !ids.has(x.toAccountId)))), (x) => x.amount);
+  const spent = spentOn(S, today), spentLiquid = sum(S.transactions.filter((t) => t.type === 'expense' && t.date === today && !t.contractId && !t.recurringId && ids.has(t.accountId)), (t) => t.amount);
+  const buffer = Math.max(0, set.buffer || 0), pool = sum(acc, (a) => balanceAt(S, a, today)) - planned - buffer + spentLiquid;
+  const money = Math.max(0, Math.floor(pool / days));
+  let basis = 'geld', per = money, tomorrow = days > 1 ? Math.max(0, Math.floor((pool - spentLiquid) / (days - 1))) : null, until = end, left = days;
+
+  const total = S.budgets.find((b) => b.id === 'total'), mode = set.allowMode || 'auto';
+  if (total && mode !== 'geld' && mode !== 'limit') {
+    const ym = ymOf(today), me = monthEnd(ym), d = daysBetween(today, me) + 1;
+    const before = sum(S.transactions.filter((t) => t.type === 'expense' && t.date.startsWith(ym) && t.date <= today), (t) => t.amount) - spent;
+    const rest = total.amount - before - sum(upcoming(S, today, me).filter((x) => x.type === 'expense'), (x) => x.amount), v = Math.max(0, Math.floor(rest / d));
+    if (mode === 'budget' || v < money) { basis = 'budget'; per = v; until = me; left = d; tomorrow = d > 1 ? Math.max(0, Math.floor((rest - spent) / (d - 1))) : null; }
+  }
+  if (mode === 'limit' && set.dailyLimit > 0) { basis = 'limit'; per = set.dailyLimit; tomorrow = set.dailyLimit; }
+  const rest = per - spent, ratio = per > 0 ? rest / per : 0;
+  const state = !acc.length ? 'none' : per <= 0 ? 'leer' : rest < 0 ? 'drueber' : ratio <= 0.2 ? 'knapp' : ratio <= 0.5 ? 'halb' : 'frei';
+  return { per, spent, rest, ratio, state, basis, until, days: left, tomorrow, income: inc, planned, buffer, pool, money };
+}
+
+/* Tage in Folge im Rahmen. Das Limit jedes Tages wird beim Öffnen gemerkt. */
+export function streak(S, today) {
+  const log = S.settings.limits || {}, keys = Object.keys(log).sort();
+  let n = 0;
+  for (let d = addDays(today, -1); n < 366; d = addDays(d, -1)) {
+    const k = keys.filter((x) => x <= d).pop();
+    if (!k || !(log[k] > 0) || spentOn(S, d) > log[k]) break;
+    n++;
+  }
+  return n;
+}

@@ -1,11 +1,18 @@
 /* Finanzos – Start, Navigation und alle Aktionen */
 
+import { buyForm, countCash } from './buy.js';
 import { mountCharts } from './charts.js';
-import { detectSubscriptions } from './engine.js';
+import { coach } from './coach.js';
+import { allowance, detectSubscriptions } from './engine.js';
 import * as F from './forms.js';
+import { burst, colors, dialScale, forgetNumbers, hideIsland, island, mountDial, rollNumbers, still, sweep } from './fx.js';
+import { dashboard, explainRest, sectionList } from './hud.js';
 import { icon } from './icons.js';
+import { faceAvailable } from './lock.js';
+import * as K from './lockui.js';
+import * as O from './options.js';
 import * as st from './store.js';
-import { dateLong, esc, eurBig, isHidden, monthEnd, monthStart, parseAmount, plural, todayISO, ymAdd, ymOf } from './util.js';
+import { addDays, dateLong, esc, eurBig, isHidden, monthEnd, monthStart, parseAmount, plural, todayISO, ymAdd, ymOf } from './util.js';
 import * as V from './views.js';
 
 const $ = (s) => document.querySelector(s), { ui } = V, { toast, fail } = F;
@@ -16,10 +23,11 @@ let today = todayISO(), route = { path: '', arg: '', query: new URLSearchParams(
 /* ---------- Seiten ---------- */
 
 const TABS = [['', 'house', 'Übersicht'], ['buchungen', 'receipt-text', 'Buchungen'], ['abos', 'repeat', 'Abos'], ['analysen', 'chart-column', 'Analysen'], ['profil', 'user-round', 'Profil']];
-const PARENT = { konten: '', konto: '', zahlungen: '', budgets: '', ziele: '', ziel: '', assistent: '', abo: 'abos', kategorien: 'profil', sicherung: 'profil', datenschutz: 'profil' };
+const PARENT = { konten: '', konto: '', bargeld: '', zahlungen: '', budgets: '', ziele: '', ziel: '', assistent: '', abo: 'abos', kategorien: 'profil', sicherung: 'profil', datenschutz: 'profil', anpassen: 'profil', schutz: 'profil', bank: 'profil' };
 const PAGES = {
-  '': V.dashboard, buchungen: V.transactions, abos: V.contracts, abo: V.contractPage, analysen: V.analysis, profil: V.profile, konten: V.accounts, konto: V.accountPage,
+  '': dashboard, buchungen: V.transactions, abos: V.contracts, abo: V.contractPage, analysen: V.analysis, profil: V.profile, konten: V.accounts, konto: V.accountPage,
   zahlungen: V.payments, budgets: V.budgets, ziele: V.goals, ziel: V.goalPage, assistent: V.assistantPage, kategorien: V.categories, sicherung: V.backup, datenschutz: V.privacy,
+  anpassen: O.customize, schutz: O.security, bank: O.bankPage, bargeld: O.cashPage,
 };
 
 function parseRoute() {
@@ -36,69 +44,86 @@ function applyQuery() {
   if (route.path === 'analysen' && q.get('m')) ui.month = q.get('m');
 }
 
-function render({ enter = false } = {}) {
+const tabOf = (path) => PARENT[path] ?? path;
+/* Die untere Leiste bleibt stehen, nur die Markierung gleitet */
+function dock(tab) {
+  const d = $('#dock');
+  if (!d.childElementCount) d.innerHTML = `<div class="tabs"><i class="glide" aria-hidden="true"></i>${TABS.map(([p, ic, l]) => `<a href="#/${p}" data-tab="${p}">${icon(ic)}<span>${l}</span></a>`).join('')}</div><button type="button" class="fab" data-act="newTx" aria-label="Kauf eintragen">${icon('plus')}</button>`;
+  const i = Math.max(0, TABS.findIndex(([p]) => p === tab));
+  d.querySelectorAll('[data-tab]').forEach((a, j) => { a.classList.toggle('on', i === j); if (i === j) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
+  d.style.setProperty('--tab', i);
+}
+
+function render({ enter = '' } = {}) {
   if (!st.S.accounts.length && !st.S.settings.onboarded) return welcome();
   document.body.classList.remove('welcome');
-  const page = PAGES[route.path](st.S, today, route.arg), tab = PARENT[route.path] ?? route.path;
-  $('#bar').innerHTML = `${page.back ? `<button type="button" class="tb back" data-act="back" aria-label="Zurück">${icon('chevron-left')}</button>` : ''}<h1>${esc(page.title)}</h1><span class="bar-a">${page.actions || ''}</span>`;
+  const page = PAGES[route.path](st.S, today, route.arg);
+  $('#bar').innerHTML = `${page.back ? `<button type="button" class="tb back" data-act="back" aria-label="Zurück">${icon('chevron-left')}</button>` : ''}<h1>${esc(page.title)}</h1>${page.alt ? `<span class="alt" aria-hidden="true">${esc(page.alt)}</span>` : ''}<span class="bar-a">${page.actions || ''}</span>`;
+  $('#bar').classList.toggle('has-alt', !!page.alt);
   $('#top').innerHTML = page.hero || '';
   $('#top').className = 'top' + (page.big ? ' home' : '') + (page.hero ? '' : ' none');
-  $('#main').innerHTML = page.body;
-  $('#main').classList.toggle('enter', enter);
-  $('#dock').innerHTML = `<div class="tabs">${TABS.map(([p, ic, l]) => `<a href="#/${p}" class="${p === tab ? 'on' : ''}"${p === tab ? ' aria-current="page"' : ''}>${icon(ic)}<span>${l}</span></a>`).join('')}</div><button type="button" class="fab" data-act="newTx" aria-label="Buchung hinzufügen">${icon('plus')}</button>`;
+  const m = $('#main'); m.innerHTML = page.body;
+  m.className = ''; if (enter) { void m.offsetWidth; m.className = enter; }
+  dock(tabOf(route.path));
   document.title = page.title + ' – Finanzos';
-  heroScrub();
-  mountCharts(document, enter);
+  mountDial($('#top')); sweep($('#app'), firstPaint && route.path === ''); rollNumbers($('#app'), firstPaint);
+  if ($('#heroValue') || route.path !== '') firstPaint = false;
+  mountCharts(document, !!enter); onScroll();
   if (route.path === 'sicherung') showSnapshots();
   if (route.path === 'datenschutz') refreshStatus();
 }
+/* Beim Abfahren der Vermögenslinie zeigt die Zahl darüber den Wert des Tages */
+window.finanzosScrub = (p) => { const b = $('#wealth .fc-row b'), s = $('#wealth .fc-row span'); if (!b) return; b._o ??= [b.innerHTML, s.innerHTML]; [b.innerHTML, s.innerHTML] = p ? [isHidden() ? '•••••' : eurBig(p.value), esc(dateLong(p.date))] : b._o; };
 
-/* Beim Abfahren der Vermögenslinie zeigt die große Zahl den Wert des Tages */
-function heroScrub() {
-  const v = $('#heroValue'); if (!v) return;
-  const sub = $('#heroSub'), s0 = sub.innerHTML, n0 = +v.dataset.v;
-  window.finanzosScrub = (p) => { v.innerHTML = eurBig(p ? p.value : n0); sub.innerHTML = p ? esc(dateLong(p.date)) : s0; };
-  if (firstPaint && !isHidden() && n0 && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
-    const t0 = performance.now(), D = 900;
-    const step = (t) => { if (!v.isConnected) return; const k = Math.min(1, (t - t0) / D), e = 1 - (1 - k) ** 4; v.innerHTML = eurBig(Math.round(n0 * e)); if (k < 1) requestAnimationFrame(step); };
-    requestAnimationFrame(step);
-  }
-  firstPaint = false;
+let ticking = false;
+function onScroll() {
+  if (ticking) return; ticking = true;
+  requestAnimationFrame(() => { ticking = false; const y = scrollY; $('#bar').classList.toggle('lift', y > 6); $('#bar').classList.toggle('past', y > 210); $('#top').style.setProperty('--s', Math.max(0, Math.min(1, y / 320)).toFixed(3)); });
 }
 
+const order = (p) => TABS.findIndex(([x]) => x === tabOf(p));
 function navigate() {
   if (lastKey != null) scrolls[lastKey] = scrollY;
-  const prev = lastKey; route = parseRoute(); lastKey = route.key; depth++;
-  applyQuery();
-  const same = prev === route.key;
-  render({ enter: !same });
+  const prev = lastKey, from = route.path; route = parseRoute(); lastKey = route.key; depth++;
+  applyQuery(); ui.availOpen = false;
+  const same = prev === route.key, a = order(from), b = order(route.path);
+  render({ enter: same ? '' : navigate.back ? 'in-l' : a !== b ? (b > a ? 'in-r' : 'in-l') : PARENT[route.path] != null ? 'in-r' : 'in-l' });
   if (!same) scrollTo(0, navigate.back ? scrolls[route.key] || 0 : 0);
   navigate.back = false;
 }
-function refresh() { const y = scrollY; render(); scrollTo(0, y); }
+function refresh() { if (K.isShown()) return; const y = scrollY; render(); scrollTo(0, y); }
 
 /* ---------- Willkommen ---------- */
 
 function welcome() {
   document.body.classList.add('welcome');
-  $('#bar').innerHTML = ''; $('#dock').innerHTML = '';
-  $('#top').className = 'top none'; $('#top').innerHTML = '';
+  $('#bar').innerHTML = ''; $('#dock').innerHTML = ''; $('#main').className = '';
   const install = isIOS && !standalone() && !ui.skipInstall;
-  const steps = [['share', 'Tippe in Safari auf <b>Teilen</b>. In iOS 26 findest du es hinter den drei Punkten neben der Adresse.'], ['square-plus', 'Wähle <b>Zum Home-Bildschirm</b> und lass „Als Web-App öffnen“ eingeschaltet.'], ['smartphone', 'Tippe auf <b>Hinzufügen</b> und öffne Finanzos über das neue Symbol.']];
-  $('#main').innerHTML = `<div class="wel"><img src="icon-192.png" alt="" width="76" height="76"><h1>${install ? 'Zuerst installieren' : 'Willkommen bei Finanzos'}</h1>
-    ${install ? `<p>Safari und die App auf dem Home-Bildschirm haben getrennte Speicher. Gib deine Daten deshalb erst in der installierten App ein.</p>
+  const steps = [['ellipsis', 'Tippe unten in Safari auf die <b>drei Punkte</b> und dann auf <b>Teilen</b>. In älteren Versionen siehst du das Teilen-Symbol direkt.'], ['square-plus', 'Wähle <b>Zum Home-Bildschirm</b> und lass „Als Web-App öffnen“ eingeschaltet.'], ['smartphone', 'Tippe auf <b>Hinzufügen</b> und öffne Finanzos über das neue Symbol.']];
+  $('#top').className = 'top'; $('#top').innerHTML = `<div class="hud wel-hud" data-dial data-mood="0"><div class="dial" data-scale="wel" data-ratio="1">${dialScale(1)}<span class="dial-in"><img src="icon-192.png" alt="" width="84" height="84"></span></div></div>`;
+  $('#main').innerHTML = `<div class="wel">${install ? `<h1>Dein eigenes Finanzos</h1><p>Zuerst auf den Home-Bildschirm. Safari und die installierte App haben getrennte Speicher, darum trägst du deine Daten erst dort ein.</p>
       <ol class="steps">${steps.map(([i, t]) => `<li>${icon(i)}<span>${t}</span></li>`).join('')}</ol><button type="button" class="link" data-act="skipInstall">Nur im Browser ausprobieren</button>`
-    : `<p>Alles, was du einträgst, bleibt auf diesem iPhone. Trag ein, was du heute hast. Konten, die du nicht nutzt, lässt du leer.</p>
-      <form data-form="welcome" novalidate>
-        <div class="panel form-list"><label class="line"><span>Dein Name</span><input name="name" placeholder="Optional" maxlength="30" autocomplete="given-name" enterkeyhint="next"></label></div>
-        <h2>Deine Konten</h2><div class="panel form-list">${[['giro', 'Girokonto', 'landmark'], ['spar', 'Sparkonto', 'piggy-bank'], ['bar', 'Bargeld', 'banknote'], ['paypal', 'PayPal', 'wallet'], ['kredit', 'Kreditkarte, offen', 'credit-card']].map(([k, l, i]) => `<label class="line">${icon(i)}<span>${l}</span><span class="mini-money">${k === 'kredit' ? '−' : k === 'giro' ? '<button type="button" data-act="sign" aria-label="Vorzeichen wechseln">+</button>' : ''}<input name="${k}" inputmode="decimal" placeholder="0,00" autocomplete="off" enterkeyhint="done"> €</span></label>`).join('')}</div>
-        <h2>Regelmäßiges Einkommen</h2><div class="panel form-list"><label class="line"><span>Betrag im Monat</span><span class="mini-money"><input name="salary" inputmode="decimal" placeholder="Optional" autocomplete="off" enterkeyhint="done"> €</span></label><label class="line"><span>Nächster Eingang</span><input type="date" name="payday" min="${today}"></label></div>
-        <p class="err" id="welErr" hidden></p><button class="btn wide">Finanzos starten</button></form>
-      <label class="link file">Backup wiederherstellen<input type="file" id="importFile" accept=".json,application/json,text/plain" hidden></label>`}</div>`;
+    : `<form data-form="welcome" novalidate data-step="0">
+      <section data-s="0"><h1>Dein Geld. Nur bei dir.</h1><p>Dieses Finanzos ist leer und gehört nur dir. Alles, was du einträgst, bleibt auf diesem iPhone.</p>
+        <div class="panel form-list"><label class="line"><span>Wie heißt du?</span><input name="name" placeholder="Optional" maxlength="30" autocomplete="given-name" enterkeyhint="done"></label></div>
+        <button type="button" class="btn wide" data-act="welNext">Los geht’s</button><label class="link file">Backup wiederherstellen<input type="file" id="importFile" accept=".json,application/json,text/plain" hidden></label></section>
+      <section data-s="1" hidden><h1>Was hast du gerade?</h1><p>Schreib auf, was heute da ist. Was du nicht nutzt, lässt du leer.</p>
+        <div class="panel form-list">${[['bar', 'Bargeld im Geldbeutel', 'banknote'], ['giro', 'Girokonto', 'landmark'], ['spar', 'Sparkonto', 'piggy-bank'], ['paypal', 'PayPal', 'wallet'], ['kredit', 'Kreditkarte, offen', 'credit-card']].map(([k, l, i]) => `<label class="line">${icon(i)}<span>${l}</span><span class="mini-money">${k === 'kredit' ? '−' : k === 'giro' ? '<button type="button" data-act="sign" aria-label="Vorzeichen wechseln">+</button>' : ''}<input name="${k}" inputmode="decimal" placeholder="0,00" autocomplete="off" enterkeyhint="done"> €</span></label>`).join('')}</div>
+        <button type="button" class="btn wide" data-act="welNext">Weiter</button><button type="button" class="link quiet" data-act="welBack">Zurück</button></section>
+      <section data-s="2" hidden><h1>Wann kommt neues Geld?</h1><p>Damit weiß Finanzos, wie lange dein Geld reichen muss, und rechnet dir jeden Tag aus, was übrig ist.</p>
+        <div class="panel form-list"><label class="line"><span>Betrag im Monat</span><span class="mini-money"><input name="salary" inputmode="decimal" placeholder="Optional" autocomplete="off" enterkeyhint="done"> €</span></label><label class="line"><span>Nächster Eingang</span><input type="date" name="payday" min="${today}"></label></div>
+        <button class="btn wide">Finanzos starten</button><button type="button" class="link quiet" data-act="welBack">Zurück</button></section>
+      <p class="err" id="welErr" hidden></p></form>`}</div>`;
+  mountDial($('#top')); sweep($('#top'), true);
+}
+function welStep(d) {
+  const f = $('form[data-form=welcome]'), n = Math.max(0, Math.min(2, +f.dataset.step + d)); f.dataset.step = n; $('#welErr').hidden = true;
+  f.querySelectorAll('[data-s]').forEach((s) => { const on = +s.dataset.s === n; s.hidden = !on; s.className = on ? (d > 0 ? 'in-r' : 'in-l') : ''; });
+  $('.wel-hud .dial').dataset.ratio = [1, 0.66, 0.33][n]; sweep($('#top')); scrollTo(0, 0);
 }
 
 async function finishWelcome(form) {
-  const err = $('#welErr'), v = (n) => form.elements[n].value.trim(), bad = (t, n) => { err.textContent = t; err.hidden = false; form.elements[n]?.focus(); };
+  const err = $('#welErr'), v = (n) => form.elements[n].value.trim(), bad = (t, n) => { const want = +form.elements[n].closest('[data-s]').dataset.s; while (+form.dataset.step !== want) welStep(want > +form.dataset.step ? 1 : -1); err.textContent = t; err.hidden = false; form.elements[n]?.focus(); };
   const names = { giro: 'Girokonto', spar: 'Sparkonto', bar: 'Bargeld', paypal: 'PayPal', kredit: 'Kreditkarte' }, accs = [];
   for (const [type, name] of Object.entries(names)) {
     if (v(type) === '') continue;
@@ -116,7 +141,9 @@ async function finishWelcome(form) {
     ...accs.map((a) => st.put('accounts', a)), st.setting('onboarded', true), st.setting('defaultAccount', main.id), ...(v('name') ? [st.setting('name', v('name'))] : []),
     ...(pay ? [st.put('recurring', st.record({ type: 'income', amount: pay, merchant: 'Gehalt', categoryId: 'gehalt', accountId: main.id, toAccountId: null, interval: 'monthly', nextDate: day, anchorDay: +day.slice(8), endDate: null, active: true, auto: true }))] : []),
   ], { silent: true });
-  await due(); firstPaint = true; location.hash = '#/'; route = parseRoute(); lastKey = route.key; render({ enter: true }); scrollTo(0, 0); persist();
+  await due(); firstPaint = true; forgetNumbers(); location.hash = '#/'; route = parseRoute(); lastKey = route.key; render({ enter: 'in-r' }); scrollTo(0, 0); persist(); logLimit();
+  burst(innerWidth / 2, 240, 70);
+  setTimeout(() => F.sheet({ title: 'Mit Code schützen?', primary: 'Code festlegen', body: `<div class="empty"><span class="badge big">${icon('shield-check')}</span><p>Dann sind alle Einträge auf diesem iPhone verschlüsselt, und niemand sieht deine Zahlen, der es in die Hand bekommt. Du findest das später auch unter Profil, Schutz.</p></div>`, onSubmit: () => { setTimeout(() => actions.lockOn(), 260); } }), still() ? 0 : 1100);
 }
 
 /* ---------- Aktionen ---------- */
@@ -125,8 +152,19 @@ const find = (store, id) => st.S[store].find((x) => x.id === id);
 const later = (key, id) => st.setSetting(key, [...new Set([...(st.S.settings[key] || []), id])].slice(-300));
 const actions = {
   back: () => { if (depth > 1) { navigate.back = true; history.back(); } else location.hash = '#/' + (PARENT[route.path] || ''); },
-  newTx: () => F.txForm(null, route.path === 'konto' && find('accounts', route.arg) && !find('accounts', route.arg).archived ? { accountId: route.arg } : {}),
-  newTransfer: (d) => F.txForm(null, { type: 'transfer', ...(d.id ? { accountId: d.id } : {}) }),
+  newTx: (d) => buyForm({ ...(d?.t ? { type: d.t } : {}), ...(route.path === 'konto' && find('accounts', route.arg) && !find('accounts', route.arg).archived ? { accountId: route.arg } : {}) }),
+  newTransfer: (d) => buyForm({ type: 'transfer', ...(d.id ? { accountId: d.id } : {}) }),
+  buyCash: (d) => buyForm({ accountId: d.id }), cashGot: (d) => buyForm({ type: 'income', accountId: d.id }), countCash: () => countCash(),
+  cashIn: (d) => { const g = F.defaultAccount(); if (!g || g.id === d.id) return toast('Leg zuerst das Konto an, von dem du abhebst.'); buyForm({ type: 'transfer', accountId: g.id, toAccountId: d.id }); },
+  explainRest: () => F.sheet({ title: 'Heute übrig', body: explainRest(st.S, today) + `<p class="center"><button type="button" class="btn ghost" data-act="goCustom">Anpassen</button></p>` }),
+  goCustom: () => { document.querySelectorAll('dialog[open] [data-close]').forEach((b) => b.click()); location.hash = '#/anpassen'; },
+  dial: (d) => { ui.dial = d.v; refresh(); const x = $('.dial'); if (!still()) x.animate([{ transform: 'scale(.9) rotate(-6deg)', opacity: 0.4 }, { transform: 'none', opacity: 1 }], { duration: 480, easing: 'cubic-bezier(.2,1.3,.3,1)' }); },
+  openAvail: () => { ui.availOpen = true; refresh(); ($('#avail') || $('#main')).scrollIntoView({ block: 'center', behavior: 'smooth' }); }, openWealth: () => { const w = $('#wealth'); if (w) w.scrollIntoView({ block: 'center', behavior: 'smooth' }); else location.hash = '#/analysen'; },
+  look: async (d) => { applyLook(d.v); await st.setSetting('look', d.v); }, motion: async (d) => { applyMotion(d.v); await st.setSetting('motion', d.v); }, tone: (d) => st.setSetting('tone', d.v), allowMode: async (d) => { await st.setSetting('allowMode', d.v); await logLimit(true); },
+  moveSec: (d) => { const l = sectionList(st.S), i = l.findIndex((x) => x.id === d.id), j = i + +d.d; if (j < 0 || j >= l.length) return; [l[i], l[j]] = [l[j], l[i]]; return st.setSetting('sections', l); },
+  lockOn: () => K.setupLock(setMeta), lockOff: () => K.dropLock(ui.lockMeta, setMeta), codeNew: () => K.newCode(ui.lockMeta, setMeta), faceOn: () => K.enableFace(ui.lockMeta, setMeta), faceOff: () => K.removeFace(ui.lockMeta, setMeta), autoLock: (d) => K.autoLock(ui.lockMeta, +d.v, setMeta), lockNow: () => lockApp(),
+  shareApp: async () => { const url = location.href.split('#')[0].split('?')[0]; try { if (navigator.share) await navigator.share({ title: 'Finanzos', text: 'Finanzos, die private Finanz-App. Jeder hat seine eigene, leere Version.', url }); else { await navigator.clipboard.writeText(url); toast('Link kopiert'); } } catch (e) { if (e.name !== 'AbortError') toast(`Der Link: ${url}`); } },
+  welNext: () => welStep(1), welBack: () => welStep(-1),
   editTx: (d) => { const t = find('transactions', d.id); if (t) F.txForm(t); },
   editRec: (d) => { const r = find('recurring', d.id); if (r) F.recForm(r); },
   newRec: () => F.recForm(),
@@ -164,7 +202,7 @@ const actions = {
   restoreSnap: async (d) => {
     const s = (await st.snapshots()).find((x) => x.id === d.id); if (!s) return;
     if (!(await F.confirmSheet({ title: 'Diesen Stand wiederherstellen?', text: `${plural(s.count, 'Buchung', 'Buchungen')} vom ${new Date(s.id).toLocaleString('de-DE', { dateStyle: 'medium', timeStyle: 'short' })}. Dein jetziger Stand wird vorher als Sicherungspunkt abgelegt.`, ok: 'Wiederherstellen', danger: false }))) return;
-    await st.restore(st.check(s.data), 'replace'); applyTheme(st.S.settings.theme); toast('Stand wiederhergestellt'); await due();
+    await st.restore(st.check(s.data), 'replace'); applySettings(); toast('Stand wiederhergestellt'); await due();
   },
   skipInstall: () => { ui.skipInstall = true; render(); },
   sign: (d, el) => { el.textContent = el.textContent === '+' ? '−' : '+'; },
@@ -188,7 +226,11 @@ document.addEventListener('submit', (e) => {
 document.addEventListener('change', (e) => {
   const t = e.target, k = t.dataset?.set;
   if (k) return void st.setSetting(k, t.type === 'checkbox' ? t.checked : t.value.trim()).catch(fail);
+  if (t.dataset?.sw) return void switchOpt(t.dataset.sw, t.checked).catch(fail);
+  if (t.dataset?.sec) return void st.setSetting('sections', sectionList(st.S).map((x) => (x.id === t.dataset.sec ? { ...x, on: t.checked } : x))).catch(fail);
+  if (t.dataset?.money) { const v = t.value.trim() === '' ? 0 : parseAmount(t.value); if (v == null || v < 0) { toast('Diesen Betrag kann ich nicht lesen.'); return; } return void st.setSetting(t.dataset.money, v).then(() => logLimit(true)).catch(fail); }
   if (t.id === 'encToggle') $('#encBox').hidden = !t.checked;
+  if (t.id === 'bankFile' && t.files[0]) { const f = t.files[0]; t.value = ''; O.importStatement(f).catch(fail); }
   if (t.id === 'importFile' && t.files[0]) { const f = t.files[0]; t.value = ''; doImport(f).catch(fail); }
 });
 document.addEventListener('input', (e) => {
@@ -196,7 +238,7 @@ document.addEventListener('input', (e) => {
   ui.filter.q = e.target.value; ui.limit = 80;
   $('#txBody').innerHTML = V.transactionsBody(st.S, today);
 });
-document.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.target.dataset?.set || e.target.id === 'txSearch')) e.target.blur(); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.target.dataset?.set || e.target.dataset?.money || e.target.id === 'txSearch')) e.target.blur(); });
 
 function ask(q) {
   ui.chat = [q, ...ui.chat.filter((x) => x !== q)].slice(0, 12);
@@ -252,7 +294,7 @@ async function doImport(file) {
     onSubmit: async (form) => {
       const mode = form.elements.mode?.value || 'replace', n = await st.restore(data, mode);
       if (!st.S.settings.onboarded) await st.setSetting('onboarded', true);
-      applyTheme(st.S.settings.theme); await due();
+      applySettings(); await due();
       toast(mode === 'merge' ? (n ? `${plural(n, 'Eintrag', 'Einträge')} übernommen` : 'Alles war schon vorhanden') : 'Backup wiederhergestellt');
     },
   });
@@ -264,7 +306,7 @@ function doWipe() {
     body: '<p>Alle Konten, Buchungen, Verträge, Budgets, Ziele und Sicherungspunkte auf diesem iPhone werden gelöscht. Backup-Dateien, die du gespeichert hast, bleiben erhalten.</p><div class="f"><label class="f-l">Tippe zur Bestätigung LÖSCHEN</label><input class="input" name="w" autocomplete="off" autocapitalize="characters"></div>',
     onSubmit: async (form) => {
       if (form.elements.w.value.trim().toUpperCase() !== 'LÖSCHEN') { toast('Zur Bestätigung bitte LÖSCHEN eintippen.'); return false; }
-      await st.wipe(); ui.chat = []; ui.month = null; actions.resetFilter(); applyTheme('auto'); location.hash = '#/'; toast('Alle Daten gelöscht');
+      await st.wipe(); clearUi(); setMeta(null); applySettings(); location.hash = '#/'; toast('Alle Daten gelöscht');
     },
   });
 }
@@ -277,6 +319,58 @@ async function showSnapshots() {
   } catch (e) { el.innerHTML = `<p class="fine">${esc(e.message)}</p>`; }
 }
 
+async function switchOpt(k, on) {
+  if (k[0] === '!') return st.setSetting(k.slice(1), on);
+  const off = new Set(st.S.settings.remindOff || []); if (on) off.delete(k); else off.add(k);
+  return st.setSetting('remindOff', [...off]);
+}
+
+/* ---------- Schutz ---------- */
+
+const setMeta = (m) => { ui.lockMeta = m; ui.locked = !!m; if (st.S.accounts.length || st.S.settings.onboarded) refresh(); };
+function clearUi() { ui.chat = []; ui.month = null; ui.dial = 'heute'; ui.filter = { q: '', type: '', account: '', category: '', from: '', to: '', min: null, max: null }; scrolls = {}; forgetNumbers(); }
+/* Alles aus Anzeige und Arbeitsspeicher entfernen, dann den Sperrbildschirm zeigen */
+function lockApp() {
+  if (!ui.lockMeta || K.isShown()) return;
+  st.lockNow(); clearUi(); hideIsland(); document.getElementById('toast')?.classList.remove('on');
+  for (const s of ['#bar', '#top', '#main']) $(s).innerHTML = '';
+  document.title = 'Finanzos'; showLockScreen();
+}
+function showLockScreen() {
+  K.showLock(ui.lockMeta, {
+    onOpen: async () => { await st.init(); firstPaint = true; today = todayISO(); applySettings(); await enterApp(); },
+    onWipe: async () => { clearUi(); ui.lockMeta = null; ui.locked = false; applySettings(); location.hash = '#/'; route = parseRoute(); lastKey = route.key; render(); toast('Alles gelöscht. Du kannst neu starten.'); },
+  });
+}
+let leftAt = 0, holdUntil = 0;
+/* Dateiauswahl und Teilen-Menü verlassen kurz die App, dabei nicht sperren */
+document.addEventListener('click', (e) => { if (e.target.closest('input[type=file], label:has(input[type=file]), [data-act=export], [data-act=shareApp], [data-act=faceOn]')) holdUntil = Date.now() + 180000; }, true);
+function leave() {
+  leftAt = Date.now(); $('#cover').hidden = !(ui.lockMeta || st.S.settings.hideAmounts);
+  if (ui.lockMeta?.auto === 0 && Date.now() > holdUntil) lockApp();
+}
+async function comeBack() {
+  const m = ui.lockMeta, away = (Date.now() - leftAt) / 1000;
+  if (m && !K.isShown() && m.auto >= 0 && leftAt && away >= m.auto && Date.now() > holdUntil) lockApp();
+  $('#cover').hidden = true; holdUntil = 0;
+  if (!K.isShown()) { await wake(); if (leftAt && away > 1800) greet(); }
+}
+
+/* Tageswert merken, damit Serien stimmen */
+async function logLimit(force = false) {
+  const S = st.S; if (!S.accounts.length) return;
+  const log = S.settings.limits || {}; if (log[today] && !force) return;
+  const a = allowance(S, today), min = addDays(today, -60);
+  await st.setSetting('limits', { ...Object.fromEntries(Object.entries(log).filter(([d]) => d >= min)), [today]: a.per });
+}
+/* Kurze Erinnerung beim Öffnen */
+function greet() {
+  const S = st.S; if ((S.settings.remindOff || []).includes('oeffnen') || !S.accounts.length || isHidden()) return;
+  const l = coach(S, today), a = allowance(S, today), first = l[0]; if (!first) return;
+  const extra = l.find((x) => x.id !== 'rest' && (x.level === 'alert' || x.level === 'warn'));
+  island({ title: first.title, text: extra ? extra.title : first.text, ratio: first.id === 'rest' && a.per > 0 ? Math.max(0, a.ratio) : null, icon: first.icon, level: first.level, ms: 5200 });
+}
+
 /* ---------- Umgebung ---------- */
 
 function applyTheme(t) {
@@ -284,6 +378,14 @@ function applyTheme(t) {
   if (t === 'light' || t === 'dark') h.dataset.theme = t; else delete h.dataset.theme;
   try { if (t === 'light' || t === 'dark') localStorage.setItem('finanzos-theme', t); else localStorage.removeItem('finanzos-theme'); } catch { /* nicht wichtig */ }
 }
+
+function applyLook(v) {
+  const h = document.documentElement; if (v && v !== 'gruen') h.dataset.look = v; else delete h.dataset.look;
+  try { if (v && v !== 'gruen') localStorage.setItem('finanzos-look', v); else localStorage.removeItem('finanzos-look'); } catch { /* nicht wichtig */ }
+  colors(); $('meta[name=theme-color]').content = getComputedStyle(h).getPropertyValue('--forest').trim() || '#16382B';
+}
+function applyMotion(v) { if (v === 'ruhig') document.documentElement.dataset.motion = 'ruhig'; else delete document.documentElement.dataset.motion; }
+function applySettings() { const s = st.S.settings; applyTheme(s.theme || 'auto'); applyLook(s.look || 'gruen'); applyMotion(s.motion); }
 
 async function persist() { try { if (navigator.storage?.persist && !(await navigator.storage.persisted())) await navigator.storage.persist(); } catch { /* nicht unterstützt */ } }
 
@@ -303,7 +405,7 @@ window.addEventListener('finanzos:due', () => due().catch(fail));
 
 async function wake() {
   const t = todayISO();
-  if (t !== today) { today = t; await due(); refresh(); st.dailySnapshot(t).catch(console.error); }
+  if (t !== today) { today = t; await due(); await logLimit(); refresh(); st.dailySnapshot(t).catch(console.error); }
 }
 
 function worker() {
@@ -321,25 +423,32 @@ function toastUpdate(w) { toast('Eine neue Version ist bereit', { label: 'Aktual
 
 /* ---------- Start ---------- */
 
+/* Nach dem Laden oder Entsperren: Fälliges eintragen, Seite zeigen, begrüßen */
+async function enterApp() {
+  route = parseRoute(); lastKey = route.key; applyQuery(); depth = 1;
+  const l = await st.processDue(today); await logLimit();
+  render({ enter: 'in-r' });
+  if (st.S.accounts.length) { persist(); setTimeout(greet, still() ? 200 : 1500); }
+  if (l.length) toast(l.length === 1 ? `${l[0].merchant || 'Umbuchung'} wurde eingetragen` : `${l.length} fällige Zahlungen wurden eingetragen`);
+  st.dailySnapshot(today).catch(console.error);
+}
+
 async function start() {
   try {
-    await st.init();
-    applyTheme(st.S.settings.theme || 'auto');
+    ui.lockMeta = await st.readLock(); ui.locked = !!ui.lockMeta;
+    faceAvailable().then((v) => { ui.canFace = v; });
     st.onChange(() => refresh());
-    route = parseRoute(); lastKey = route.key; applyQuery(); depth = 1;
-    const l = await st.processDue(today);
-    render({ enter: true });
-    $('#app').hidden = false; $('#splash').classList.add('gone'); setTimeout(() => $('#splash')?.remove(), 500);
+    if (ui.lockMeta) showLockScreen(); else { await st.init(); applySettings(); await enterApp(); }
+    $('#app').hidden = false; $('#splash').classList.add('gone'); setTimeout(() => $('#splash')?.remove(), 600);
+    if (!ui.lockMeta) { mountDial($('#top')); mountCharts(document, false); }
     window.finanzosReady = true;
-    if (l.length) toast(l.length === 1 ? `${l[0].merchant || 'Umbuchung'} wurde eingetragen` : `${l.length} fällige Zahlungen wurden eingetragen`);
-    window.addEventListener('hashchange', navigate);
-    document.addEventListener('visibilitychange', () => { if (!document.hidden) wake().catch(fail); });
-    window.addEventListener('scroll', () => $('#bar').classList.toggle('lift', scrollY > 6), { passive: true });
+    window.addEventListener('hashchange', () => { if (K.isShown()) return; navigate(); });
+    document.addEventListener('visibilitychange', () => { if (document.hidden) leave(); else comeBack().catch(fail); });
+    window.addEventListener('pagehide', () => { if (ui.lockMeta) $('#cover').hidden = false; }); window.addEventListener('pageshow', () => { if (!document.hidden) $('#cover').hidden = true; });
+    window.addEventListener('scroll', onScroll, { passive: true });
     window.addEventListener('unhandledrejection', (e) => fail(e.reason));
-    window.addEventListener('error', (e) => { if (e.message) fail(e.error || new Error(e.message)); });
-    if (st.S.accounts.length) persist();
+    window.addEventListener('error', (e) => { if (e.message && !/ResizeObserver/.test(e.message)) fail(e.error || new Error(e.message)); });
     worker();
-    st.dailySnapshot(today).catch(console.error);
   } catch (e) { console.error(e); window.finanzosFail(e.message); }
 }
 history.scrollRestoration = 'manual';

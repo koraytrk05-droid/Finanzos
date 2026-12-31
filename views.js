@@ -1,29 +1,29 @@
 /* Finanzos – alle Seiten. Jede Funktion bekommt den Zustand und liefert fertiges HTML. */
 
 import { answer, EXAMPLES, insights } from './assistant.js';
-import { chart, dataTable, ringPaths, wobble } from './charts.js';
+import { chart, dataTable } from './charts.js';
 import { ACCOUNT_TYPES, CONTRACT_STATUS, INTERVALS, USAGE } from './data.js';
 import {
-  available, balanceAt, budgetStatus, cancelBy, catOf, compareMonths, contractPayments, contractRuns, contractTotals, detectSubscriptions, duplicates,
-  effect, firstDate, fixedCosts, forecast, goalStatus, monthlyOf, monthsBack, monthStats, netWorth, spendingCurve, unusual, upcoming, wealthSeries, yearlyOf,
+  balanceAt, budgetStatus, cancelBy, catOf, compareMonths, contractPayments, contractRuns, contractTotals, detectSubscriptions, duplicates,
+  effect, firstDate, forecast, goalStatus, monthlyOf, monthsBack, monthStats, netWorth, spendingCurve, unusual, upcoming, wealthSeries, yearlyOf,
 } from './engine.js';
 import { icon } from './icons.js';
 import { APP_VERSION } from './store.js';
 import {
-  addDays, dateLong, dateShort, dayLabel, daysBetween, esc, eur, eurBig, groupBy, inDays, isHidden, monthEnd, monthName, monthShort, monthStart, normKey, pct, plural, sum, ymAdd, ymOf,
+  addDays, dateLong, dateShort, dayLabel, daysBetween, esc, eur, eurBig, groupBy, inDays, monthEnd, monthName, monthShort, monthStart, normKey, pct, plural, sum, ymAdd, ymOf,
 } from './util.js';
 
 /* Merkt sich Filter und Auswahl, solange die App offen ist */
 export const ui = {
   filter: { q: '', type: '', account: '', category: '', from: '', to: '', min: null, max: null }, limit: 80,
-  txTab: 'verlauf', aboTab: 'laufend', month: null, range: 6, wealth: '6m', chat: [], status: {},
+  txTab: 'verlauf', aboTab: 'laufend', month: null, range: 6, wealth: '6m', chat: [], status: {}, dial: 'heute', locked: false,
 };
 
 /* ---------- Bausteine ---------- */
 
 const badge = (name, cls = '') => `<span class="badge ${cls}">${icon(name)}</span>`;
-const act = (a, data = {}) => `data-act="${a}"${Object.entries(data).map(([k, v]) => ` data-${k}="${esc(v)}"`).join('')}`;
-const btn = (label, a, data, cls = 'btn') => `<button type="button" class="${cls}" ${act(a, data)}>${label}</button>`;
+export const act = (a, data = {}) => `data-act="${a}"${Object.entries(data).map(([k, v]) => ` data-${k}="${esc(v)}"`).join('')}`;
+export const btn = (label, a, data, cls = 'btn') => `<button type="button" class="${cls}" ${act(a, data)}>${label}</button>`;
 
 export function row({ ic, tone = '', title, sub = '', value = '', valueSub = '', vtone = '', href, a, data, extra = '', chevron = false }) {
   const inner = `${ic ? badge(ic, tone) : ''}<span class="row-t"><span class="row-title">${esc(title)}</span>${sub ? `<span class="row-sub">${sub}</span>` : ''}</span>
@@ -31,10 +31,10 @@ export function row({ ic, tone = '', title, sub = '', value = '', valueSub = '',
   const main = href ? `<a class="row" href="${esc(href)}">${inner}</a>` : a ? `<button type="button" class="row" ${act(a, data)}>${inner}</button>` : `<div class="row">${inner}</div>`;
   return extra ? `<div class="row-wrap">${main}${extra}</div>` : main;
 }
-const panel = (html, cls = '') => `<section class="panel ${cls}">${html}</section>`;
-const head = (title, link) => `<div class="sec"><h2>${esc(title)}</h2>${link || ''}</div>`;
-const more = (label, href) => `<a class="link" href="${href}">${label}</a>`;
-const empty = (ic, title, text, button = '') => `<div class="empty">${badge(ic, 'big')}<h3>${title}</h3><p>${text}</p>${button}</div>`;
+export const panel = (html, cls = '') => `<section class="panel ${cls}">${html}</section>`;
+export const head = (title, link) => `<div class="sec"><h2>${esc(title)}</h2>${link || ''}</div>`;
+export const more = (label, href) => `<a class="link" href="${href}">${label}</a>`;
+export const empty = (ic, title, text, button = '') => `<div class="empty">${badge(ic, 'big')}<h3>${title}</h3><p>${text}</p>${button}</div>`;
 const bar = (ratio, state = 'ok') => `<span class="meter ${state}"><i style="width:${Math.max(0, Math.min(100, ratio * 100)).toFixed(1)}%"></i></span>`;
 /* Angefangene Ziele zeigen nie 100 %, solange etwas fehlt */
 const part = (r) => (r >= 1 ? 100 : Math.min(99, Math.round(r * 100)));
@@ -58,7 +58,7 @@ function txRow(S, t, accId) {
   return row({ ic: c?.icon || 'tag', tone: t.type === 'income' ? 'in' : '', title: t.merchant || c?.name || 'Buchung', sub: auto + tags.join(', ') + (t.note ? `<span class="note">${esc(t.note)}</span>` : ''), value: eur(t.type === 'income' ? t.amount : -t.amount, { sign: true }), vtone: t.type === 'income' ? 'in' : '', a: 'editTx', data: { id: t.id } });
 }
 
-function planRow(S, x, today, withActions = true) {
+export function planRow(S, x, today, withActions = true) {
   const due = x.kind !== 'tx' && x.date <= today && !(x.ref.autoBook || x.ref.auto);
   const ic = x.type === 'transfer' ? 'arrow-left-right' : catOf(S, x.categoryId)?.icon || (x.type === 'income' ? 'arrow-down-left' : 'calendar-clock');
   const link = x.kind === 'contract' ? { href: '#/abo/' + x.ref.id } : x.kind === 'recurring' ? { a: 'editRec', data: { id: x.ref.id } } : { a: 'editTx', data: { id: x.ref.id } };
@@ -69,86 +69,21 @@ function planRow(S, x, today, withActions = true) {
   });
 }
 
-function hint(i) {
+export function hint(i) {
   const a = i.action;
   const go = !a ? '' : a.href ? `<a class="link" href="${esc(a.href)}">${esc(a.label)}</a>` : btn(esc(a.label), a.act, { id: a.id }, 'link');
-  return `<article class="hint">${badge(i.icon, i.level)}<div><h3>${esc(i.title)}</h3><p>${esc(i.text)}</p>
+  return `<article class="hint">${badge(i.icon, 'l-' + i.level)}<div><h3>${esc(i.title)}</h3><p>${esc(i.text)}</p>
     <details><summary>Warum sehe ich das?</summary><p>${esc(i.why)}</p></details>
     <div class="hint-act">${go}${btn('Ausblenden', 'hideHint', { id: i.id }, 'link quiet')}</div></div></article>`;
 }
 
-/* Jahresringe als leiser Hintergrund im Kopfbereich: dieselben Monatswerte wie in den Analysen */
-function heroRings(S, today) {
-  const ms = monthsBack(ymOf(today), 12).map((ym) => monthStats(S, ym, today)), P = ringPaths(ms, 200);
-  return `<svg class="hero-rings" viewBox="0 0 420 420" aria-hidden="true">${P.map((p, i) => `<path d="${wobble(210, 210, p.outer, i)}"/>`).join('')}</svg>`;
-}
-
-/* ---------- Übersicht ---------- */
-
-export function dashboard(S, today) {
-  const ym = ymOf(today), nw = netWorth(S, today), st = monthStats(S, ym, today), av = available(S, today), fix = fixedCosts(S, today), f = forecast(S, today);
-  const before = netWorth(S, monthEnd(ymAdd(ym, -1))), diff = nw - before;
-  const first = firstDate(S, today), from = [addDays(today, -182), first].sort().pop(), pts = wealthSeries(S, from, today);
-  const hour = new Date().getHours(), hello = hour < 5 ? 'Gute Nacht' : hour < 11 ? 'Guten Morgen' : hour < 18 ? 'Guten Tag' : 'Guten Abend';
-  const accs = S.accounts.filter((a) => !a.archived), tips = insights(S, today), plan = upcoming(S, today, addDays(today, 30));
-  const buds = budgetStatus(S, ym, today), freeShare = av.liquid > 0 ? Math.max(0, av.free) / av.liquid : 0;
-
-  /* Kurz vor Monatswechsel: Was geht gleich danach ab? */
-  const next = daysBetween(today, av.end) <= 6 ? upcoming(S, today, addDays(av.end, 5)).filter((x) => x.date > av.end) : [], nOut = sum(next.filter((x) => x.type !== 'income'), (x) => x.amount), nIn = sum(next.filter((x) => x.type === 'income'), (x) => x.amount);
-  const ahead = nOut ? `<span class="fine ahead">Bis zum ${dateShort(addDays(av.end, 5), av.end)} gehen danach ${eur(nOut)} ab${nIn ? `, ${eur(nIn)} kommen rein` : ''}.</span>` : '';
-
-  const hero = `${heroRings(S, today)}<div class="hero">
-    <div class="hero-l" id="heroLabel">Gesamtvermögen</div>
-    <div class="hero-n" id="heroValue" data-v="${nw}">${eurBig(nw)}</div>
-    <div class="hero-s" id="heroSub">${first < monthStart(ym) ? `${eur(diff, { sign: true })} seit Monatsbeginn` : `Stand ${dateLong(today)}`}</div>
-    ${pts.length > 2 ? chart('line', { points: pts, tone: 'champ', hero: true, height: 116, label: 'Vermögensentwicklung der letzten Monate', onScrub: (p) => window.finanzosScrub?.(p) }) : '<div class="hero-gap"></div>'}
-    </div>
-    <div class="acc-strip">${accs.map((a) => { const b = balanceAt(S, a, today); return `<a class="acc" href="#/konto/${esc(a.id)}">${icon(ACCOUNT_TYPES[a.type].icon)}<span>${esc(a.name)}</span><b>${eur(b)}</b></a>`; }).join('')}<button type="button" class="acc add" ${act('newAccount')}>${icon('plus')}<span>Konto hinzufügen</span></button></div>`;
-
-  const body = `
-    <details class="panel avail"><summary><span class="lab">Verfügbar bis Monatsende</span><span class="big">${eurBig(av.free)}</span>
-      ${av.liquid > 0 ? `<span class="split" aria-hidden="true"><i class="free" style="flex:${freeShare.toFixed(3)}"></i>${freeShare < 1 ? `<i class="plan" style="flex:${(1 - freeShare).toFixed(3)}"></i>` : ''}</span>` : ''}
-      <span class="legend"><span><i class="k free"></i>frei</span>${av.planned ? `<span><i class="k plan"></i>${eur(av.planned)} verplant</span>` : '<span>nichts mehr verplant</span>'}<span class="how">Berechnung${icon('chevron-down')}</span></span>${ahead}</summary>
-      <dl class="calc">${av.accounts.map((a) => `<div><dt>${esc(a.name)}</dt><dd>${eur(balanceAt(S, a, today))}</dd></div>`).join('')}
-      ${av.out.map((x) => `<div><dt>${esc(x.name || 'Zahlung')}, ${dateShort(x.date, today)}</dt><dd>${eur(-x.amount)}</dd></div>`).join('')}
-      <div class="total"><dt>Verfügbar</dt><dd>${eur(av.free)}</dd></div></dl>
-      ${av.expected ? `<p class="fine">Noch erwartete Einnahmen von ${eur(av.expected)} sind nicht eingerechnet.</p>` : ''}
-      <p class="fine">Spar- und Vermögenskonten zählen nicht dazu. Das stellst du je Konto ein.</p></details>
-
-    ${head(monthName(ym), more('Analysen', '#/analysen'))}
-    <section class="panel quad">
-      <a href="#/buchungen?type=income&m=${ym}"><span class="lab">Einnahmen</span><b class="in">${eur(st.income, { round: true })}</b></a>
-      <a href="#/buchungen?type=expense&m=${ym}"><span class="lab">Ausgaben</span><b>${eur(st.expense, { round: true })}</b></a>
-      <a href="#/abos"><span class="lab">Fixkosten pro Monat</span><b>${eur(fix.monthly, { round: true })}</b></a>
-      <a href="#/analysen"><span class="lab">Sparquote</span><b>${pct(st.rate)}</b></a>
-    </section>
-
-    ${f.quality === 'keine' ? '' : `<a class="panel fcast" href="#/analysen"><span class="lab">Prognose zum Monatsende</span>
-      <span class="fc-row"><b class="${f.result >= 0 ? 'in' : 'out'}">${eur(f.result, { sign: true, round: true })}</b><span>${f.result >= 0 ? 'bleiben voraussichtlich übrig' : 'fehlen voraussichtlich'}</span></span>
-      <span class="fc-bar" aria-hidden="true"><i class="done" style="width:${(Math.min(1, st.expense / Math.max(1, f.expense, f.income)) * 100).toFixed(1)}%"></i><i class="exp" style="width:${(Math.min(1, (f.expense - st.expense) / Math.max(1, f.expense, f.income)) * 100).toFixed(1)}%"></i></span>
-      <span class="fine">${eur(st.expense, { round: true })} ausgegeben, ${eur(f.expense, { round: true })} bis Monatsende erwartet${f.quality === 'gut' ? '' : '. Noch eine grobe Schätzung'}</span></a>`}
-
-    ${head('Assistent', more(tips.length > 2 ? `Alle ${tips.length} Hinweise` : 'Öffnen', '#/assistent'))}
-    ${tips.length ? `<section class="hints">${tips.slice(0, 2).map(hint).join('')}</section>` : panel(`<p class="calm">${icon('circle-check')}Gerade gibt es nichts, was deine Aufmerksamkeit braucht.</p>`)}
-
-    ${head('Anstehende Zahlungen', plan.length ? more('Alle', '#/zahlungen') : '')}
-    ${plan.length ? panel(plan.slice(0, 4).map((x) => planRow(S, x, today)).join(''), 'list') : panel(empty('calendar-clock', 'Nichts geplant', 'Trag Abos und regelmäßige Zahlungen ein, dann siehst du hier, was als Nächstes abgeht.', btn('Abo hinzufügen', 'newContract')))}
-
-    ${head('Budgets', buds.length ? more('Alle', '#/budgets') : '')}
-    ${buds.length ? panel(buds.slice(0, 4).map((b) => budgetRow(S, b)).join(''), 'list') : panel(empty('gauge', 'Noch kein Budget', 'Mit einem Limit pro Monat merkst du früh, wenn es mehr wird.', btn('Budget festlegen', 'newBudget')))}
-
-    ${head('Sparziele', S.goals.length ? more('Alle', '#/ziele') : '')}
-    ${S.goals.length ? panel(S.goals.slice(0, 3).map((g) => goalRow(S, g, today)).join(''), 'list') : panel(empty('target', 'Worauf sparst du?', 'Leg ein Ziel an und sieh, wann du es erreichst.', btn('Sparziel anlegen', 'newGoal')))}`;
-  return { title: S.settings.name ? `${hello}, ${S.settings.name}` : hello, hero, body, big: true, actions: `<button type="button" class="tb" ${act('toggleHide')} aria-label="${isHidden() ? 'Beträge anzeigen' : 'Beträge ausblenden'}">${icon(isHidden() ? 'eye-off' : 'eye')}</button>` };
-}
-
-function budgetRow(S, b) {
+export function budgetRow(S, b) {
   const c = b.id === 'total' ? { name: 'Monat gesamt', icon: 'gauge' } : catOf(S, b.id) || { name: 'Gelöschte Kategorie', icon: 'tag' };
   const txt = b.state === 'over' ? `<span class="out">${eur(-b.left)} über dem Limit</span>` : b.perDay ? `Noch ${eur(b.left)}, ${eur(b.perDay)} pro Tag` : `Noch ${eur(b.left)}`;
   return `<button type="button" class="row bud" ${act('editBudget', { id: b.id })}>${badge(b.state === 'ok' ? c.icon : 'triangle-alert', b.state === 'ok' ? '' : b.state)}<span class="row-t"><span class="bud-h"><span class="row-title">${esc(c.name)}</span><span class="row-value">${eur(b.spent, { round: true })} <small>von ${eur(b.amount, { round: true })}</small></span></span>${bar(b.ratio, b.state)}<span class="row-sub">${txt}</span></span></button>`;
 }
 
-function goalRow(S, g, today) {
+export function goalRow(S, g, today) {
   const s = goalStatus(S, g, today);
   const sub = s.done ? 'Ziel erreicht' : s.eta ? `Voraussichtlich ${monthName(ymOf(s.eta))}` : 'Noch keine Prognose';
   return `<a class="row goal" href="#/ziel/${esc(g.id)}">${ring(s.ratio)}<span class="row-t"><span class="row-title">${esc(g.name)}</span><span class="row-sub">${eur(s.saved, { round: true })} von ${eur(g.target, { round: true })}</span><span class="row-sub ${s.state === 'behind' ? 'warn-t' : ''}">${sub}${s.state === 'behind' ? ', später als geplant' : ''}</span></span>${icon('chevron-right', 'chev')}</a>`;
@@ -418,9 +353,14 @@ export function profile(S, today) {
     title: 'Profil', hero: '',
     body: `${head('Persönlich')}${panel(`<label class="line"><span>Name</span><input data-set="name" value="${esc(set.name || '')}" placeholder="Wie heißt du?" autocomplete="given-name" maxlength="30" enterkeyhint="done"></label>
         <label class="line"><span>Standardkonto</span><select data-set="defaultAccount">${S.accounts.filter((a) => !a.archived).map((a) => `<option value="${esc(a.id)}"${a.id === set.defaultAccount ? ' selected' : ''}>${esc(a.name)}</option>`).join('') || '<option value="">Noch kein Konto</option>'}</select></label>
-        <div class="line"><span>Darstellung</span>${seg([['auto', 'Auto'], ['light', 'Hell'], ['dark', 'Dunkel']], set.theme || 'auto', 'theme')}</div>
         <label class="line"><span>Beträge ausblenden</span><input type="checkbox" class="switch" data-set="hideAmounts"${set.hideAmounts ? ' checked' : ''}></label>`, 'form-list')}
+      ${head('Dein Finanzos')}${panel([
+        row({ ic: 'palette', title: 'Anpassen', sub: 'Zifferblatt, Heute übrig, Erinnerungen, Übersicht', href: '#/anpassen', chevron: true }),
+        row({ ic: ui.lockMeta ? 'shield-check' : 'lock-open', tone: ui.lockMeta ? 'good' : 'warn', title: 'Schutz', sub: ui.lockMeta ? `Verschlüsselt mit ${ui.lockMeta.kind === 'pass' ? 'Passwort' : 'Code'}${ui.lockMeta.face ? ' und Face ID' : ''}` : 'Noch kein Code festgelegt', href: '#/schutz', chevron: true }),
+        row({ ic: 'file-spreadsheet', title: 'Bank', sub: 'Kontoauszug von Sparkasse, Revolut und Co. einlesen', href: '#/bank', chevron: true }),
+      ].join(''), 'list')}
       ${head('Verwalten')}${panel([
+        row({ ic: 'banknote', title: 'Bargeld', href: '#/bargeld', chevron: true }),
         row({ ic: 'landmark', title: 'Konten', value: String(S.accounts.filter((a) => !a.archived).length), href: '#/konten', chevron: true }),
         row({ ic: 'tag', title: 'Kategorien', href: '#/kategorien', chevron: true }),
         row({ ic: 'gauge', title: 'Budgets', value: String(S.budgets.length), href: '#/budgets', chevron: true }),
@@ -455,8 +395,8 @@ export function privacy() {
     title: 'Datenschutz & Status', back: '#/profil', hero: '',
     body: `${panel(`<div id="status">${statusRows()}</div>`, 'list')}
       ${panel(`<h2>Wo deine Daten liegen</h2><p>Nur auf diesem iPhone, in der Datenbank dieser App. Im GitHub-Repository steht ausschließlich der Programmcode.</p><p>Eine Sicherheitsregel in der App (Content Security Policy) verbietet dem Browser jede Verbindung zu fremden Servern. Es gibt keine Werbung, keine Statistik und kein Konto.</p>`)}
-      ${panel(`<h2>Was du wissen solltest</h2><ul class="dots"><li>Wer dein entsperrtes iPhone in der Hand hat, kann die App öffnen. Schütze es mit Code und Face ID.</li><li>Löschst du die App vom Home-Bildschirm, löscht iOS auch die Daten. Vorher Backup erstellen.</li><li>Safari und die App auf dem Home-Bildschirm haben getrennte Speicher.</li><li>Finanzos kann keine Push-Mitteilungen senden. Hinweise siehst du, wenn du die App öffnest.</li></ul>`)}
-      ${panel(`<h2>Bank und KI</h2><p>Diese Version ist mit keiner Bank und keiner KI verbunden. Der Code hat dafür eine vorbereitete Anschlussstelle, die nur lesen darf. Funktionen, die Geld bewegen, gibt es nicht.</p>`)}`,
+      ${panel(`<h2>Was du wissen solltest</h2><ul class="dots"><li>Mit einem Code unter Profil, Schutz ist alles auf diesem iPhone verschlüsselt. Ohne Code kann jeder die App öffnen, der dein entsperrtes iPhone in der Hand hat.</li><li>Löschst du die App vom Home-Bildschirm, löscht iOS auch die Daten. Vorher Backup erstellen.</li><li>Safari und die App auf dem Home-Bildschirm haben getrennte Speicher.</li><li>Finanzos kann keine Push-Mitteilungen senden. Hinweise siehst du, wenn du die App öffnest.</li></ul>`)}
+      ${panel(`<h2>Bank und KI</h2><p>Diese Version ist mit keiner Bank und keiner KI verbunden. Kontoauszüge liest sie als Datei, direkt auf dem iPhone. Funktionen, die Geld bewegen, gibt es nicht.</p>`)}`,
   };
 }
 export function statusRows() {
@@ -464,6 +404,7 @@ export function statusRows() {
   return [
     r(s.standalone, 'smartphone', s.standalone ? 'Als App installiert' : 'Läuft im Browser', s.standalone ? 'Geöffnet vom Home-Bildschirm' : 'Installiere Finanzos über „Zum Home-Bildschirm“'),
     r(s.offline, 'wifi-off', s.offline ? 'Offline bereit' : 'Noch nicht offline bereit', s.offline ? 'Die App startet auch ohne Internet' : 'Öffne die App einmal mit Internet und starte sie neu'),
+    row({ ic: ui.lockMeta ? 'shield-check' : 'lock-open', tone: ui.lockMeta ? 'good' : 'warn', title: ui.lockMeta ? 'Daten verschlüsselt' : 'Daten nicht verschlüsselt', sub: ui.lockMeta ? 'AES mit 256 Bit, geschützt durch deinen Code' : 'Leg unter Schutz einen Code fest', href: '#/schutz' }),
     r(s.persisted, 'database', s.persisted ? 'Speicher zugesichert' : 'Speicher nicht zugesichert', s.persisted ? 'iOS räumt die Daten nicht von selbst auf' : 'Erstelle regelmäßig ein Backup'),
     row({ ic: 'info', title: 'Belegter Speicher', value: s.usage != null ? `${(s.usage / 1048576).toLocaleString('de-DE', { maximumFractionDigits: 1 })} MB` : 'unbekannt' }),
   ].join('');

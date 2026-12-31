@@ -3,9 +3,10 @@
 import * as db from './db.js';
 import { ACCOUNT_TYPES, CONTRACT_STATUS, DEFAULT_CATEGORIES, INTERVALS } from './data.js';
 import { dueBookings } from './engine.js';
+import { createLock } from './lock.js';
 import { isDate, setHidden, todayISO, uid } from './util.js';
 
-export const APP_VERSION = '1.0.0';
+export const APP_VERSION = '2.0.0';
 const FORMAT = 1;
 
 export let S = { accounts: [], transactions: [], categories: [], contracts: [], recurring: [], budgets: [], goals: [], settings: {} };
@@ -168,7 +169,19 @@ export async function dailySnapshot(today = todayISO()) {
 }
 export const snapshots = db.getSnapshots;
 
+/* ---------- Schutz ---------- */
+
+const EMPTY = () => ({ accounts: [], transactions: [], categories: [], contracts: [], recurring: [], budgets: [], goals: [], settings: {} });
+export const readLock = db.readLock;
+export const saveLock = db.saveLock;
+/* Sperren: Schlüssel und alle Daten aus dem Arbeitsspeicher der App entfernen */
+export function lockNow() { db.setKey(null); S = EMPTY(); }
+export const unlockWith = (key) => db.setKey(key);
+export async function enableLock(secret, kind) { const { meta, key } = await createLock(secret, kind); await db.rekey(key, meta); return meta; }
+export const disableLock = () => db.rekey(null, null);
+
 export async function wipe() {
+  db.setKey(null);
   await db.batch([...db.STORES, 'settings', 'snapshots'].map((store) => ({ store, clear: true })));
   S = { accounts: [], transactions: [], categories: [], contracts: [], recurring: [], budgets: [], goals: [], settings: {} };
   await init();

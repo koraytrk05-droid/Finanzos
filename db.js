@@ -1,9 +1,19 @@
 /* Finanzos – lokale Datenbank (IndexedDB).
    Alles bleibt auf diesem Gerät. Mehrere Änderungen laufen in einer Transaktion: entweder alle oder keine. */
 
+import { seal, unseal } from './lock.js';
+
 const NAME = 'finanzos', VERSION = 1;
 export const STORES = ['accounts', 'transactions', 'categories', 'contracts', 'recurring', 'budgets', 'goals'];
 let conn = null;
+
+/* Schlüssel der laufenden Sitzung. Ist ein Schutz eingerichtet, geht nichts unverschlüsselt in die Datenbank. */
+let key = null;
+export const setKey = (k) => { key = k; };
+const LOCK = 'lock'; // liegt als einziger Eintrag offen, enthält nur den verpackten Schlüssel
+const plainRow = (store, rec) => store === 'settings' && rec.key === LOCK;
+const sealAll = (k, ops) => Promise.all(ops.map(async (o) => (o.put && k && !plainRow(o.store, o.put) ? { ...o, put: await seal(k, o.store, o.put) } : o)));
+const openAll = (k, store, rows) => Promise.all(rows.map((r) => unseal(k, store, r)));
 
 function open() {
   if (conn) return Promise.resolve(conn);
@@ -52,16 +62,31 @@ async function run(stores, mode, work) {
   }
 }
 
-export async function loadAll() {
-  const names = [...STORES, 'settings'], out = {};
+async function readRaw(names) {
+  const out = {};
   await run(names, 'readonly', (tx) => { for (const s of names) { const r = tx.objectStore(s).getAll(); r.onsuccess = () => { out[s] = r.result; }; } });
-  out.settings = Object.fromEntries((out.settings || []).map((r) => [r.key, r.value]));
+  return out;
+}
+
+export async function readLock() {
+  let v = null;
+  await run(['settings'], 'readonly', (tx) => { const r = tx.objectStore('settings').get(LOCK); r.onsuccess = () => { v = r.result?.value || null; }; });
+  return v;
+}
+
+export async function loadAll() {
+  const out = await readRaw([...STORES, 'settings']), k = key;
+  for (const s of Object.keys(out)) out[s] = await openAll(k, s, out[s]);
+  out.settings = Object.fromEntries((out.settings || []).filter((r) => r.key !== LOCK).map((r) => [r.key, r.value]));
   return out;
 }
 
 /* ops: [{ store, put: Objekt } | { store, del: id } | { store, clear: true }] */
-export function batch(ops) {
-  if (!ops.length) return Promise.resolve();
+export async function batch(ops) {
+  if (!ops.length) return;
+  await write(await sealAll(key, ops));
+}
+function write(ops) {
   return run([...new Set(ops.map((o) => o.store))], 'readwrite', (tx) => {
     for (const o of ops) {
       const s = tx.objectStore(o.store);
@@ -70,8 +95,22 @@ export function batch(ops) {
   });
 }
 
+/* Schutz ein- oder ausschalten: alles in einem Schritt umschreiben, entweder ganz oder gar nicht */
+export async function rekey(newKey, lock) {
+  const names = [...STORES, 'settings', 'snapshots'], raw = await readRaw(names), ops = [];
+  for (const s of names) {
+    ops.push({ store: s, clear: true });
+    for (const r of await openAll(key, s, raw[s].filter((x) => !plainRow(s, x)))) ops.push({ store: s, put: r });
+  }
+  const sealed = await sealAll(newKey, ops);
+  if (lock) sealed.push({ store: 'settings', put: { key: LOCK, value: lock } });
+  await write(sealed);
+  key = newKey;
+}
+export const saveLock = (value) => write([{ store: 'settings', put: { key: LOCK, value } }]);
+
 export async function getSnapshots() {
   let list = [];
   await run(['snapshots'], 'readonly', (tx) => { const r = tx.objectStore('snapshots').getAll(); r.onsuccess = () => { list = r.result; }; });
-  return list.sort((a, b) => b.id.localeCompare(a.id));
+  return (await openAll(key, 'snapshots', list)).sort((a, b) => b.id.localeCompare(a.id));
 }

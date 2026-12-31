@@ -2,6 +2,8 @@
 
 import { ACCOUNT_TYPES, CATEGORY_ICONS, CONTRACT_STATUS, INTERVALS, PAY_METHODS } from './data.js';
 import { balanceAt, budgetSuggestion, cancelBy, catOf, contractRuns, matchContract, matchWindow, nextDate, yearlyOf } from './engine.js';
+import { afterBuy } from './coach.js';
+import { burst, hideIsland, island, ripple } from './fx.js';
 import { icon } from './icons.js';
 import { buildHistory, parseEntry } from './parser.js';
 import { commit, del, newTx, put, record, S, setting } from './store.js';
@@ -26,10 +28,10 @@ export const fail = (e) => { console.error(e); toast(e?.message || 'Das hat nich
 
 /* ---------- Blatt von unten ---------- */
 
-export function sheet({ title, body, primary, danger, onSubmit, onMount, onClose, cls = '' }) {
+export function sheet({ title, headHtml, body, primary, danger, onSubmit, onMount, onClose, cls = '' }) {
   const d = document.createElement('dialog');
-  d.className = 'sheet ' + cls;
-  d.innerHTML = `<form class="sheet-in" novalidate><header class="sheet-h"><span class="grab"></span><h2>${esc(title)}</h2><button type="button" class="tb" data-close aria-label="Schließen">${icon('x')}</button></header>
+  d.className = 'sheet ' + cls; d.setAttribute('aria-label', title);
+  d.innerHTML = `<form class="sheet-in" novalidate><header class="sheet-h"><span class="grab"></span>${headHtml || `<h2>${esc(title)}</h2>`}<button type="button" class="tb" data-close aria-label="Schließen">${icon('x')}</button></header>
     <div class="sheet-b">${body}</div>${primary ? `<footer class="sheet-f">${danger ? `<button type="button" class="btn danger ghost" data-danger>${danger.label}</button>` : ''}<button class="btn wide" data-ok>${esc(primary)}</button></footer>` : ''}</form>`;
   const form = d.querySelector('form');
   let dirty = false, closing = false, busy = false;
@@ -56,7 +58,7 @@ export function sheet({ title, body, primary, danger, onSubmit, onMount, onClose
 
   /* Nach unten wegwischen */
   const h = d.querySelector('.sheet-h'); let y0 = null;
-  h.addEventListener('pointerdown', (e) => { if (!e.target.closest('button')) { y0 = e.clientY; h.setPointerCapture(e.pointerId); } });
+  h.addEventListener('pointerdown', (e) => { if (!e.target.closest('button, label')) { y0 = e.clientY; h.setPointerCapture(e.pointerId); } });
   h.addEventListener('pointermove', (e) => { if (y0 != null) form.style.transform = `translateY(${Math.max(0, e.clientY - y0)}px)`; });
   const up = (e) => { if (y0 == null) return; const dy = e.clientY - y0; y0 = null; form.style.transform = ''; if (dy > 110) close(); };
   h.addEventListener('pointerup', up); h.addEventListener('pointercancel', up);
@@ -79,7 +81,7 @@ export function confirmSheet({ title, text, ok, danger = true }) {
 
 class Invalid extends Error {}
 function clearErrors(form) { form.querySelectorAll('.err.live').forEach((n) => n.remove()); form.querySelectorAll('[aria-invalid]').forEach((n) => n.removeAttribute('aria-invalid')); }
-function bad(form, name, msg) {
+export function bad(form, name, msg) {
   const el = form.elements[name], n = el instanceof RadioNodeList ? el[0] : el, box = n?.closest('.f') || form.querySelector('.sheet-b');
   const p = document.createElement('p'); p.className = 'err live'; p.setAttribute('role', 'alert'); p.textContent = msg;
   box.append(p); n?.setAttribute?.('aria-invalid', 'true');
@@ -87,7 +89,7 @@ function bad(form, name, msg) {
   p.scrollIntoView({ block: 'center', behavior: 'smooth' });
   throw new Invalid(msg);
 }
-const val = (form, n) => (form.elements[n]?.value ?? '').trim();
+export const val = (form, n) => (form.elements[n]?.value ?? '').trim();
 const on = (form, n) => !!form.elements[n]?.checked;
 function amount(form, n, msg = 'Gib einen Betrag ein, zum Beispiel 35 oder 12,99.') {
   const v = parseAmount(val(form, n));
@@ -102,14 +104,14 @@ function signed(form, n) {
 
 const f = (label, inner, hint = '', cls = '') => `<div class="f ${cls}"><label class="f-l">${label}</label>${inner}${hint ? `<p class="fine">${hint}</p>` : ''}</div>`;
 const text = (label, name, v = '', o = {}) => f(label, `<input class="input" name="${name}" value="${esc(v)}" placeholder="${esc(o.ph || '')}" autocomplete="off" maxlength="${o.max || 80}" ${o.list ? `list="${o.list}"` : ''} enterkeyhint="done">`, o.hint);
-const money = (label, name, cents, o = {}) => f(label, `<div class="money${o.big ? ' big' : ''}">${o.sign ? `<button type="button" class="sign" data-sign="${name}Sign" aria-label="Vorzeichen wechseln">${(cents ?? o.def ?? 0) < 0 ? '−' : '+'}</button><input type="hidden" name="${name}Sign" value="${(cents ?? o.def ?? 0) < 0 ? '-' : '+'}">` : ''}<input name="${name}" inputmode="decimal" value="${cents == null ? '' : amountInput(cents)}" placeholder="${o.ph || '0,00'}" autocomplete="off" enterkeyhint="done" aria-label="${label}"><span>€</span></div>`, o.hint, o.cls);
-const date = (label, name, v = '', hint = '') => f(label, `<input class="input" type="date" name="${name}" value="${v || ''}">`, hint);
-const select = (label, name, items, v, hint = '') => f(label, `<div class="sel"><select class="input" name="${name}">${items.map(([k, t]) => `<option value="${esc(k)}"${k === v ? ' selected' : ''}>${esc(t)}</option>`).join('')}</select>${icon('chevron-down')}</div>`, hint);
-const segm = (name, items, v) => `<div class="seg f-seg" role="radiogroup">${items.map(([k, t]) => `<label class="${k === v ? 'on' : ''}"><input type="radio" name="${name}" value="${k}"${k === v ? ' checked' : ''}>${t}</label>`).join('')}</div>`;
-const toggle = (label, name, v, hint = '') => `<div class="f"><label class="line"><span>${label}</span><input type="checkbox" class="switch" name="${name}"${v ? ' checked' : ''}></label>${hint ? `<p class="fine">${hint}</p>` : ''}</div>`;
+export const money = (label, name, cents, o = {}) => f(label, `<div class="money${o.big ? ' big' : ''}">${o.sign ? `<button type="button" class="sign" data-sign="${name}Sign" aria-label="Vorzeichen wechseln">${(cents ?? o.def ?? 0) < 0 ? '−' : '+'}</button><input type="hidden" name="${name}Sign" value="${(cents ?? o.def ?? 0) < 0 ? '-' : '+'}">` : ''}<input name="${name}" inputmode="decimal" value="${cents == null ? '' : amountInput(cents)}" placeholder="${o.ph || '0,00'}" autocomplete="off" enterkeyhint="done" aria-label="${label}"><span>€</span></div>`, o.hint, o.cls);
+export const date = (label, name, v = '', hint = '') => f(label, `<input class="input" type="date" name="${name}" value="${v || ''}">`, hint);
+export const select = (label, name, items, v, hint = '') => f(label, `<div class="sel"><select class="input" name="${name}">${items.map(([k, t]) => `<option value="${esc(k)}"${k === v ? ' selected' : ''}>${esc(t)}</option>`).join('')}</select>${icon('chevron-down')}</div>`, hint);
+export const segm = (name, items, v) => `<div class="seg f-seg" role="radiogroup">${items.map(([k, t]) => `<label class="${k === v ? 'on' : ''}"><input type="radio" name="${name}" value="${k}"${k === v ? ' checked' : ''}>${t}</label>`).join('')}</div>`;
+export const toggle = (label, name, v, hint = '') => `<div class="f"><label class="line"><span>${label}</span><input type="checkbox" class="switch" name="${name}"${v ? ' checked' : ''}></label>${hint ? `<p class="fine">${hint}</p>` : ''}</div>`;
 const area = (label, name, v = '') => f(label, `<textarea class="input" name="${name}" rows="2" maxlength="300">${esc(v)}</textarea>`);
-const accItems = (keep) => S.accounts.filter((a) => !a.archived || a.id === keep).map((a) => [a.id, a.name]);
-const catChips = (kind, v) => `<div class="cats" data-kind="${kind}">${S.categories.filter((c) => c.kind === kind && (!c.archived || c.id === v)).map((c) => `<label class="cat${c.id === v ? ' on' : ''}"><input type="radio" name="categoryId" value="${esc(c.id)}"${c.id === v ? ' checked' : ''}>${icon(c.icon)}<span>${esc(c.name)}</span></label>`).join('')}</div>`;
+export const accItems = (keep) => S.accounts.filter((a) => !a.archived || a.id === keep).map((a) => [a.id, a.name]);
+export const catChips = (kind, v) => `<div class="cats" data-kind="${kind}">${S.categories.filter((c) => c.kind === kind && (!c.archived || c.id === v)).map((c) => `<label class="cat${c.id === v ? ' on' : ''}"><input type="radio" name="categoryId" value="${esc(c.id)}"${c.id === v ? ' checked' : ''}>${icon(c.icon)}<span>${esc(c.name)}</span></label>`).join('')}</div>`;
 const ivItems = Object.entries(INTERVALS).map(([k, v]) => [k, v.name]);
 
 function bindFields(form) {
@@ -124,13 +126,13 @@ function bindFields(form) {
   });
   form.querySelectorAll('.cat.on').forEach((n) => showChip(n));
 }
-function showChip(n, smooth = false) { const p = n.parentElement; p.scrollTo({ left: n.offsetLeft - p.clientWidth / 2 + n.offsetWidth / 2, behavior: smooth ? 'smooth' : 'auto' }); }
+export function showChip(n, smooth = false) { const p = n.parentElement; p.scrollTo({ left: n.offsetLeft - p.clientWidth / 2 + n.offsetWidth / 2, behavior: smooth ? 'smooth' : 'auto' }); }
 
 export const defaultAccount = () => {
   const l = S.accounts.filter((a) => !a.archived);
   return l.find((a) => a.id === S.settings.defaultAccount) || l.find((a) => a.type === 'giro') || l[0];
 };
-function needAccount() {
+export function needAccount() {
   if (S.accounts.some((a) => !a.archived)) return false;
   toast('Leg zuerst ein Konto an, damit Buchungen einen Platz haben.');
   accountForm();
@@ -139,6 +141,7 @@ function needAccount() {
 
 /* ---------- Buchung ---------- */
 
+/* Vollständiges Formular: Bearbeiten und seltene Angaben. Für den schnellen Eintrag gibt es buy.js. */
 export function txForm(t0, preset = {}) {
   if (!t0 && needAccount()) return;
   if (t0?.type === 'adjust') return adjustEdit(t0);
@@ -151,11 +154,10 @@ export function txForm(t0, preset = {}) {
   const names = [...new Set([...S.transactions].sort((a, b) => b.date.localeCompare(a.date)).map((x) => x.merchant).filter(Boolean))].slice(0, 60);
 
   sheet({
-    title: isNew ? 'Neue Buchung' : 'Buchung bearbeiten', cls: 'tx',
+    title: isNew ? 'Buchung mit allen Angaben' : 'Buchung bearbeiten', cls: 'tx',
     primary: isNew ? 'Buchung speichern' : 'Änderungen speichern',
     danger: isNew ? null : { label: icon('trash-2') + 'Löschen', run: () => deleteTx(t0) },
-    body: `${isNew && !preset.type ? `<div class="f quick"><label class="f-l" for="quick">Schnelleingabe</label><input id="quick" class="input" placeholder="35 € bei REWE ausgegeben" autocomplete="off" autocapitalize="sentences" enterkeyhint="done" autofocus></div>` : ''}
-      ${segm('type', [['expense', 'Ausgabe'], ['income', 'Einnahme'], ['transfer', 'Umbuchung']], t.type)}
+    body: `${segm('type', [['expense', 'Ausgabe'], ['income', 'Einnahme'], ['transfer', 'Umbuchung']], t.type)}
       ${money('Betrag', 'amount', t.amount, { big: true })}
       <div data-for="expense income">${text('<span data-lab>Händler</span>', 'merchant', t.merchant, { list: 'names', ph: 'Zum Beispiel REWE' })}<datalist id="names">${names.map((n) => `<option value="${esc(n)}">`).join('')}</datalist></div>
       <div class="f" data-for="expense income"><span class="f-l">Kategorie</span><div data-cats>${catChips(t.type === 'income' ? 'income' : 'expense', t.categoryId)}</div></div>
@@ -183,21 +185,7 @@ export function txForm(t0, preset = {}) {
       form.addEventListener('change', (e) => { if (e.target.name) touched.add(e.target.name); sync(); });
       form.addEventListener('input', (e) => { if (e.target.name) touched.add(e.target.name); });
       const link = () => { if (el.contractId && !touched.has('contractId') && isNew) { const c = matchContract(S, { type: el.type.value, merchant: el.merchant.value, amount: parseAmount(el.amount.value) || 0, date: el.date.value }); el.contractId.value = c ? c.id : ''; } };
-      const setType = (v) => { if (el.type.value !== v) { el.type.value = v; form.querySelectorAll('input[name=type]').forEach((r) => r.closest('label').classList.toggle('on', r.checked)); } };
       const setCat = (id) => { const r = form.querySelector(`input[name=categoryId][value="${CSS.escape(id)}"]`); if (!r) return; r.checked = true; form.querySelectorAll('.cat').forEach((n) => n.classList.toggle('on', n.contains(r))); showChip(r.closest('.cat'), true); };
-      form.querySelector('#quick')?.addEventListener('input', (e) => {
-        const r = parseEntry(e.target.value, { today, accounts: S.accounts, categories: S.categories, history, defaultAccountId: def.id });
-        if (r.type && !touched.has('type')) setType(r.type);
-        if (!touched.has('amount')) el.amount.value = r.amount ? amountInput(r.amount) : '';
-        if (!touched.has('merchant')) el.merchant.value = r.merchant || '';
-        if (!touched.has('accountId') && r.accountId) el.accountId.value = r.accountId;
-        if (!touched.has('toAccountId') && r.toAccountId) el.toAccountId.value = r.toAccountId;
-        if (!touched.has('date') && r.date) el.date.value = r.date;
-        if (!touched.has('note')) el.note.value = r.note || '';
-        sync();
-        if (!touched.has('categoryId') && r.categoryId && r.type !== 'transfer') { if (r.found.category || r.merchant) setCat(r.categoryId); }
-        link();
-      });
       form.addEventListener('focusout', (e) => {
         if (e.target.name === 'merchant' && isNew && !touched.has('categoryId') && el.merchant.value) {
           const r = parseEntry('1 ' + el.merchant.value, { today, accounts: [], categories: S.categories, history });
@@ -226,27 +214,40 @@ async function saveTx(form, t0) {
     if (!catOf(S, o.categoryId)) o.categoryId = S.categories.find((c) => c.kind === type)?.id;
     o.contractId = type === 'expense' ? val(form, 'contractId') || null : null;
   }
-  const t = t0 ? { ...t0, ...o, updatedAt: Date.now() } : newTx({ ...o, source: form.querySelector('#quick')?.value ? 'quick' : 'manual' });
+  await commitTx(o, t0, form.elements.repeat?.checked ? val(form, 'interval') : null);
+}
+
+/* Buchung speichern, Vertrag und Wiederholung mitführen, danach zeigen, was noch übrig ist */
+export async function commitTx(o, t0 = null, interval = null, source = 'manual') {
+  const today = todayISO(), type = o.type, t = t0 ? { ...t0, ...o, updatedAt: Date.now() } : newTx({ ...o, source });
   const ops = [], msgs = [];
-  if (!t0 && form.elements.repeat?.checked) {
-    const interval = val(form, 'interval'), anchorDay = +o.date.slice(8);
+  if (!t0 && interval) {
+    const anchorDay = +o.date.slice(8);
     const r = record({ type, amount: o.amount, merchant: o.merchant || (type === 'transfer' ? 'Umbuchung' : catOf(S, o.categoryId)?.name || ''), categoryId: o.categoryId, accountId: o.accountId, toAccountId: o.toAccountId, interval, nextDate: nextDate(o.date, interval, anchorDay), anchorDay, endDate: null, active: true, auto: true });
     t.recurringId = r.id; ops.push(put('recurring', r)); msgs.push(`Nächste am ${dateLong(r.nextDate)}`);
   }
   const c = t.contractId && t.contractId !== t0?.contractId ? S.contracts.find((x) => x.id === t.contractId) : null;
-  if (c?.nextPayment && Math.abs(daysBetween(c.nextPayment, t.date)) <= matchWindow(c.interval)) {
-    ops.push(put('contracts', { ...c, nextPayment: nextDate(c.nextPayment, c.interval, c.anchorDay), updatedAt: Date.now() }));
-  }
+  if (c?.nextPayment && Math.abs(daysBetween(c.nextPayment, t.date)) <= matchWindow(c.interval)) ops.push(put('contracts', { ...c, nextPayment: nextDate(c.nextPayment, c.interval, c.anchorDay), updatedAt: Date.now() }));
   if (c) msgs.push(`Mit ${c.provider} verknüpft`);
   ops.push(put('transactions', t));
   const before = budgetLevels(today);
   await commit(ops);
   const b = budgetLevels(today).find((x) => x.level > (before.find((y) => y.id === x.id)?.level || 0));
-  if (b) msgs.push(b.level === 2 ? `${b.name} überschritten` : `${b.name} zu ${Math.round(b.ratio * 100)} % verbraucht`);
-  toast([t0 ? 'Geändert' : `${eur(t.amount, { show: !S.settings.hideAmounts })} gespeichert`, ...msgs].join('. '), t0 ? null : { label: 'Rückgängig', run: () => undo(ops, c) });
+  if (b) msgs.unshift(b.level === 2 ? `${b.name} überschritten` : `${b.name} zu ${Math.floor(b.ratio * 100)} % verbraucht`);
+  if (t0) { toast(['Geändert', ...msgs].join('. ')); return t; }
+  const v = eur(t.amount, { show: !S.settings.hideAmounts }), name = t.merchant || catOf(S, t.categoryId)?.name || '', acc = S.accounts.find((x) => x.id === t.accountId);
+  const what = type === 'transfer' ? `${v} umgebucht` : type === 'income' ? `${v} eingetragen` : `${v} ${name ? `bei ${name} ` : ''}von ${acc?.name || 'Konto'} abgezogen`;
+  const daily = type === 'expense' && t.date === today && !t.contractId && !t.recurringId && !(S.settings.remindOff || []).includes('kauf') ? afterBuy(S, today) : null;
+  ripple();
+  island({
+    title: daily && daily.text !== 'Gespeichert' ? daily.text : type === 'income' ? 'Geld ist drin' : 'Gespeichert', text: [what, ...msgs].join('. '),
+    ratio: daily ? Math.max(0, daily.a.ratio) : null, icon: b?.level === 2 ? 'triangle-alert' : type === 'transfer' ? 'arrow-left-right' : type === 'income' ? 'arrow-down-left' : 'check',
+    level: b?.level === 2 || daily?.a.rest < 0 ? 'alert' : daily && daily.a.ratio <= 0.2 ? 'warn' : 'good', action: { label: 'Rückgängig', run: () => undo(ops, c) },
+  });
+  return t;
 }
 function undo(ops, c) {
-  commit([...ops.filter((o) => o.store !== 'contracts').map((o) => del(o.store, o.put.id)), ...(c ? [put('contracts', c)] : [])]).then(() => toast('Zurückgenommen')).catch(fail);
+  commit([...ops.filter((o) => o.store !== 'contracts').map((o) => del(o.store, o.put.id)), ...(c ? [put('contracts', c)] : [])]).then(() => { hideIsland(); toast('Zurückgenommen'); }).catch(fail);
 }
 function budgetLevels(today) {
   return S.budgets.map((b) => {
@@ -516,7 +517,9 @@ export function depositForm(g, dir, d0) {
       const a = amount(form, 'amount') * (out ? -1 : 1), d = val(form, 'date'); if (!isDate(d)) bad(form, 'date', 'Wähle ein Datum.'); if (d > today) bad(form, 'date', 'Das Datum liegt in der Zukunft.');
       const rest = (g.deposits || []).filter((x) => x.id !== d0?.id);
       if (sum(rest, (x) => x.amount) + a < 0) bad(form, 'amount', `So viel ist nicht gespart. Vorhanden: ${eur(sum(rest, (x) => x.amount), { show: true })}.`);
-      await save([...rest, { id: d0?.id || uid(), date: d, amount: a }]); toast(out ? 'Entnahme gespeichert' : 'Einzahlung gespeichert');
+      const was = sum(g.deposits || [], (x) => x.amount), is = sum(rest, (x) => x.amount) + a;
+      await save([...rest, { id: d0?.id || uid(), date: d, amount: a }]);
+      if (was < g.target && is >= g.target) { setTimeout(() => burst(), 260); island({ title: 'Ziel erreicht!', text: `${g.name} ist voll finanziert.`, ratio: 1, icon: 'target' }); } else toast(out ? 'Entnahme gespeichert' : 'Einzahlung gespeichert');
     },
   });
 }

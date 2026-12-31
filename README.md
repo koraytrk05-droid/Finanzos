@@ -1,86 +1,57 @@
 # Finanzos
 
-Persönliche Finanz-App für das iPhone. Läuft kostenlos über GitHub Pages, speichert alle Finanzdaten ausschließlich auf dem Gerät und funktioniert offline.
+Persönliche Finanz-App für das iPhone. Läuft kostenlos über GitHub Pages und funktioniert offline.
 
-**Wichtig:** Lade niemals eine Backup-Datei in dieses Repository hoch. Es ist öffentlich.
+**Hier liegt nur der Programmcode, also die leere Hülle.** Alle Finanzdaten bleiben auf dem iPhone, auf dem sie eingetragen wurden. Jede Person, die den Link öffnet, startet mit einer eigenen, leeren App.
 
-## Dateien
-
-Alle Dateien liegen direkt nebeneinander, ohne Unterordner, damit der Upload vom iPhone klappt.
-
-| Datei | Aufgabe |
-| --- | --- |
-| `index.html` | Grundgerüst und Sicherheitsregel gegen fremde Verbindungen |
-| `boot.js` | Setzt das Farbschema und meldet fehlende Dateien |
-| `styles.css` | Gestaltung, Light Mode und Dark Mode |
-| `app.js` | Start, Navigation, alle Aktionen |
-| `views.js` | Alle Seiten |
-| `forms.js` | Alle Eingabeblätter |
-| `store.js` | Datenhaltung, Backup, Wiederherstellung |
-| `db.js` | IndexedDB |
-| `engine.js` | Rechenkern: Kontostände, Prognose, Abo-Erkennung, Budgets, Ziele |
-| `parser.js` | Erkennt Sätze wie „35 € bei REWE“ |
-| `assistant.js` | Regelbasierter Finanzassistent |
-| `bridge.js` | Vorbereitete Anschlussstelle für Bank oder KI, in Version 1 nicht verbunden |
-| `charts.js` | Diagramme |
-| `icons.js` | Symbole (Lucide, ISC-Lizenz) |
-| `data.js` | Kategorien, Händler, Intervalle |
-| `util.js` | Geld, Datum, Text |
-| `sw.js` | Offline-Betrieb |
-| `manifest.json` | App-Name, Symbol, Vollbild |
-| `icon-180.png`, `icon-192.png`, `icon-512.png` | App-Symbol |
-
-## Veröffentlichen mit dem iPhone
-
-1. ZIP in der Dateien-App antippen. Es entsteht der Ordner `finanzos`.
-2. In Safari auf github.com anmelden oder ein kostenloses Konto anlegen.
-3. `github.com/new` öffnen. Name: `Finanzos`, Sichtbarkeit: **Public**, **Add README** einschalten, dann **Create repository**.
-4. `github.com/koraytrk05-droid/Finanzos/upload/main` öffnen.
-5. **choose your files** antippen, zum Ordner `finanzos` gehen, alle 22 Dateien auswählen und öffnen.
-6. Warten, bis alle Dateien in der Liste stehen. Dann **Commit changes**.
-7. `github.com/koraytrk05-droid/Finanzos/settings/pages` öffnen. Source: **Deploy from a branch**, Branch: **main**, Ordner: **/ (root)**, dann **Save**.
-8. Einige Minuten warten, dann `https://koraytrk05-droid.github.io/Finanzos/` öffnen.
+**Wichtig:** Lade niemals ein Backup oder einen Kontoauszug in dieses Repository hoch. Es ist öffentlich.
 
 ## Installieren
 
-1. Die Adresse in Safari öffnen, auf **Teilen** tippen (in iOS 26 hinter den drei Punkten neben der Adresse).
-2. **Zum Home-Bildschirm** wählen, „Als Web-App öffnen“ eingeschaltet lassen, **Hinzufügen**.
+1. `https://koraytrk05-droid.github.io/Finanzos/` in Safari öffnen.
+2. Unten auf die drei Punkte tippen, dann **Teilen**, dann **Zum Home-Bildschirm**. „Als Web-App öffnen“ eingeschaltet lassen.
 3. Finanzos über das neue Symbol öffnen und erst dort Daten eingeben. Safari und die installierte App haben getrennte Speicher.
 
-## Aktualisieren
+## So ist die Privatsphäre geschützt
 
-1. In Finanzos ein Backup speichern.
-2. Geänderte Dateien wie in Schritt 4 bis 6 hochladen. Gleichnamige Dateien werden ersetzt.
-3. In `sw.js` muss `VERSION` höher sein als vorher, sonst bleibt die alte Fassung aktiv.
-4. App öffnen, „Aktualisieren“ antippen. Die Finanzdaten bleiben erhalten.
+- **Getrennt:** Jedes Gerät hat seinen eigenen Speicher (IndexedDB). Es gibt keinen Server und kein gemeinsames Konto.
+- **Verschlüsselt:** Mit einem Code (Profil, Schutz) wird jeder Datensatz mit AES-GCM 256 Bit verschlüsselt. Der Schlüssel ist mit dem Code verpackt (PBKDF2, 600.000 Runden) und auf Wunsch zusätzlich mit Face ID (WebAuthn PRF, ab iOS 18).
+- **Kein Abfluss:** Eine Content Security Policy verbietet jede Verbindung zu fremden Servern.
+- **Grenze:** Ohne festgelegten Code kann jeder die App öffnen, der das entsperrte iPhone in der Hand hat. Ein vergessener Code lässt sich nicht zurücksetzen, dann hilft nur ein Backup.
+
+## Bank
+
+Kontoauszüge (CSV, Excel, CAMT) von Sparkasse, Revolut, N26, ING, DKB, Volksbank, Commerzbank, PayPal und vielen anderen liest die App direkt auf dem iPhone ein. Eine automatische Verbindung ist nicht enthalten: Sie braucht einen geheimen Schlüssel, der in öffentlichem Code nichts zu suchen hat, und deshalb einen privaten Server je Person.
+
+## Dateien
+
+| Datei | Aufgabe |
+| --- | --- |
+| `index.html`, `boot.js` | Grundgerüst, Sicherheitsregel, Hilfe bei fehlenden Dateien |
+| `styles.css` | Gestaltung |
+| `app.js` | Start, Navigation, Aktionen, automatische Sperre |
+| `hud.js` | Übersicht mit Zifferblatt |
+| `fx.js` | Animationen: WebGL-Zifferblatt, rollende Zahlen, Meldungen |
+| `buy.js` | Schnellkauf und Bargeld zählen |
+| `coach.js` | Erinnerungen, angepasst an Stand, Uhrzeit und Ton |
+| `options.js` | Anpassen, Schutz, Bank, Bargeld |
+| `views.js`, `forms.js` | Übrige Seiten und Eingabeblätter |
+| `lock.js`, `lockui.js` | Verschlüsselung und Sperrbildschirm |
+| `bank.js` | Kontoauszüge lesen, Doppelte erkennen |
+| `store.js`, `db.js` | Datenhaltung, Backup, IndexedDB |
+| `engine.js` | Rechenkern |
+| `parser.js` | Erkennt Sätze wie „35 € bei REWE“ |
+| `assistant.js` | Regelbasierter Finanzassistent |
+| `charts.js`, `icons.js`, `data.js`, `util.js` | Diagramme, Symbole (Lucide, ISC), Stammdaten, Hilfen |
+| `sw.js`, `manifest.json`, `icon-*.png` | Offline-Betrieb und Installation |
 
 ## So rechnet Finanzos
 
-- **Startstand:** Buchungen ab dem Tag des Startstands verändern den Kontostand. Ältere sind darin schon enthalten und zählen nur in Auswertungen.
+- **Heute übrig:** Geld auf Alltagskonten minus geplante Zahlungen minus Puffer, geteilt durch die Tage bis zum nächsten Geldeingang (sonst bis Monatsende), minus heutige Ausgaben. Ein Monatsbudget begrenzt zusätzlich. Alternativ gilt ein festes Tageslimit.
+- **Startstand:** Buchungen ab dem Tag des Startstands verändern den Kontostand. Ältere zählen nur in Auswertungen.
 - **Umbuchungen** ändern zwei Kontostände, nie Einnahmen oder Ausgaben.
-- **Verfügbar:** Alltagskonten minus alle geplanten Zahlungen bis Monatsende.
-- **Prognose:** Bisheriges plus Geplantes plus üblicher Tageswert mal Resttage. Fixkosten und ungewöhnlich hohe Einzelausgaben werden nicht hochgerechnet.
-- **Sparquote:** (Einnahmen − Ausgaben) ÷ Einnahmen.
-- **Gekündigt** ist ein Vertrag nur mit eingetragener Kündigungsbestätigung.
+- **Gekündigt** ist ein Vertrag nur mit eingetragener Bestätigung.
 
-## Checkliste zum Testen
+## Aktualisieren
 
-- [ ] Plus antippen, „35 € bei REWE ausgegeben“ eingeben: Betrag, Händler, Kategorie und Datum stimmen, der Kontostand sinkt um 35 €.
-- [ ] „1000 € Gehalt bekommen“ zählt als Einnahme.
-- [ ] „100 € aufs Sparkonto“ ändert beide Konten, das Gesamtvermögen bleibt gleich.
-- [ ] Buchung bearbeiten, löschen, „Rückgängig“ antippen.
-- [ ] Konto öffnen, „Stand anpassen“.
-- [ ] Abo mit nächster Zahlung heute anlegen: Die Zahlung wird genau einmal eingetragen.
-- [ ] Abo-Status „Gekündigt“ ohne Häkchen bei der Bestätigung wird abgelehnt.
-- [ ] Budget 50 € für Lebensmittel anlegen, dann 60 € ausgeben: Warnung erscheint.
-- [ ] Sparziel anlegen und einzahlen: Fortschritt und Prognose erscheinen.
-- [ ] Backup speichern, in der Dateien-App prüfen, wieder einspielen.
-- [ ] Flugmodus einschalten, App ganz schließen, neu öffnen und etwas buchen.
-- [ ] Dark Mode und Light Mode unter Profil umschalten.
-- [ ] Profil, „Datenschutz & Status“: installiert und offline bereit.
-
-## Grenzen dieser Version
-
-- Keine Bankverbindung, keine KI, keine Push-Mitteilungen.
-- Kein eigener App-Code zum Sperren. Der Schutz ist die iPhone-Sperre.
-- Eine Währung: Euro.
+Bei jeder Änderung muss `VERSION` in `sw.js` steigen, sonst bleibt auf dem iPhone die alte Fassung aktiv. Beim nächsten Öffnen erscheint „Eine neue Version ist bereit“. Die Daten bleiben erhalten.
