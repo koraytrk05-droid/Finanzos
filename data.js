@@ -49,11 +49,13 @@ export const CATEGORY_ICONS = ['tag', 'shopping-cart', 'utensils', 'coffee', 'ho
 export const INTERVALS = {
   weekly:     { name: 'Wöchentlich',     per: 'pro Woche',      days: 7,  perMonth: 52 / 12 },
   biweekly:   { name: 'Alle 2 Wochen',   per: 'alle 2 Wochen',  days: 14, perMonth: 26 / 12 },
+  fourweekly: { name: 'Alle 4 Wochen',   per: 'alle 4 Wochen',  days: 28, perMonth: 13 / 12 },
   monthly:    { name: 'Monatlich',       per: 'pro Monat',      months: 1,  perMonth: 1 },
   bimonthly:  { name: 'Alle 2 Monate',   per: 'alle 2 Monate',  months: 2,  perMonth: 1 / 2 },
   quarterly:  { name: 'Vierteljährlich', per: 'pro Quartal',    months: 3,  perMonth: 1 / 3 },
   halfyearly: { name: 'Halbjährlich',    per: 'pro Halbjahr',   months: 6,  perMonth: 1 / 6 },
   yearly:     { name: 'Jährlich',        per: 'pro Jahr',       months: 12, perMonth: 1 / 12 },
+  once:       { name: 'Einmalig',        per: 'einmalig',       once: true, perMonth: 0 },
 };
 
 export const PAY_METHODS = ['Lastschrift', 'Kreditkarte', 'Debitkarte', 'PayPal', 'Apple Pay', 'App Store', 'Überweisung', 'Dauerauftrag', 'Bar', 'Sonstiges'];

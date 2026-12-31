@@ -1,118 +1,105 @@
-/* Finanzos – Übersicht: Zifferblatt, Schnellaktionen, Erinnerungen, Karten und frei wählbare Bereiche. */
+/* Finanzos – Übersicht: Zifferblatt mit deinem Bargeld, Rechnungen, Gesamtkosten und Erinnerungen. */
 
 import { insights } from './assistant.js';
 import { chart } from './charts.js';
-import { basisText, coach, restLine } from './coach.js';
-import { ACCOUNT_TYPES } from './data.js';
-import { allowance, available, balanceAt, budgetStatus, firstDate, fixedCosts, forecast, monthStats, netWorth, upcoming, wealthSeries } from './engine.js';
+import { cashLine, coach } from './coach.js';
+import { INTERVALS } from './data.js';
+import { budgetStatus, catOf, costList, firstDate, monthStats, netWorth, purse, wealthSeries } from './engine.js';
 import { dialScale, rosette } from './fx.js';
 import { icon } from './icons.js';
-import { act, btn, budgetRow, empty, goalRow, head, hint, more, panel, planRow, ui } from './views.js';
-import { addDays, dateShort, daysBetween, esc, eur, eurBig, isHidden, monthEnd, monthName, monthStart, pct, sum, ymAdd, ymOf } from './util.js';
+import { act, btn, budgetRow, costRow, empty, goalRow, head, hint, more, panel, txRow, ui } from './views.js';
+import { addDays, dateShort, daysBetween, esc, eur, eurBig, inDays, isHidden, monthName, plural, ymOf } from './util.js';
 
 export const SECTIONS = {
-  erinnerungen: 'Erinnerungen', konten: 'Konten und Bargeld', monat: 'Einnahmen, Ausgaben, Sparquote', verfuegbar: 'Verfügbar bis Monatsende', prognose: 'Prognose zum Monatsende',
-  zahlungen: 'Anstehende Zahlungen', budgets: 'Budgets', ziele: 'Sparziele', vermoegen: 'Vermögensentwicklung', assistent: 'Tipps vom Assistenten',
+  erinnerungen: 'Erinnerungen', rechnungen: 'Nächste Rechnungen', kosten: 'Alle Verträge zusammen', letzte: 'Letzte Einträge', monat: 'Einnahmen und Ausgaben',
+  budgets: 'Budgets', ziele: 'Sparziele', verlauf: 'Bargeld-Verlauf', assistent: 'Tipps vom Assistenten',
 };
+/* Seltener gebrauchte Bereiche sind anfangs aus, außer du nutzt sie schon */
+const byDefault = (S, id) => (id === 'budgets' ? S.budgets.length > 0 : id === 'ziele' ? S.goals.length > 0 : id !== 'verlauf' && id !== 'assistent');
 export function sectionList(S) {
   const saved = (S.settings.sections || []).filter((x) => SECTIONS[x.id]), have = new Set(saved.map((x) => x.id));
-  return [...saved, ...Object.keys(SECTIONS).filter((id) => !have.has(id)).map((id) => ({ id, on: true }))];
+  return [...saved, ...Object.keys(SECTIONS).filter((id) => !have.has(id)).map((id) => ({ id, on: byDefault(S, id) }))];
 }
 
 const short = (c) => { if (isHidden()) return '•••'; const a = Math.abs(c) / 100, m = c < 0 ? '\u2212' : ''; return m + (a >= 100000 ? Math.round(a / 1000).toLocaleString('de-DE') + ' Tsd.' : Math.round(a).toLocaleString('de-DE')) + ' €'; };
 const num = (key, v, o = {}) => `<span class="${o.cls || ''}" ${o.id ? `id="${o.id}"` : ''} data-roll="${key}" data-v="${v}" data-fmt="${o.fmt || 'big'}"${o.up ? ' data-up' : ''}>${o.fmt === 'eur' ? eur(v) : eurBig(v)}</span>`;
+const clamp = (x) => Math.max(0, Math.min(1, x || 0));
 
-/* Die drei Anzeigen des Zifferblatts */
-function modes(S, today) {
-  const a = allowance(S, today), av = available(S, today), nw = netWorth(S, today), before = netWorth(S, monthEnd(ymAdd(ymOf(today), -1)));
-  const first = firstDate(S, today), pts = wealthSeries(S, [addDays(today, -365), first].sort().pop(), today), top = Math.max(1, ...pts.map((p) => p.value));
-  const over = a.state === 'drueber';
+/* Die drei Anzeigen des Zifferblatts: Bargeld, alle Rechnungen, was übrig bleibt */
+function modes(p) {
+  const lack = p.free < 0;
   return {
-    heute: { label: over ? 'Heute drüber' : 'Heute übrig', v: over ? -a.rest : a.rest, ratio: Math.max(0, a.ratio), over: over || a.state === 'leer', mood: { frei: 0, halb: 0.1, knapp: 0.55, drueber: 1, leer: 1, none: 0 }[a.state], sub: a.state === 'none' ? 'Noch kein Konto' : a.per > 0 ? `von ${eur(a.per)} am Tag` : 'alles verplant', short: 'Heute' },
-    monat: { label: `Frei bis ${dateShort(av.end, today)}`, v: av.free, ratio: av.liquid > 0 ? Math.max(0, av.free) / av.liquid : 0, over: av.free < 0, mood: av.free < 0 ? 1 : 0, sub: av.planned ? `${eur(av.planned)} verplant` : 'nichts mehr verplant', short: 'Monat' },
-    vermoegen: { label: 'Gesamtvermögen', v: nw, ratio: nw > 0 ? nw / top : 0, over: nw < 0, mood: nw < 0 ? 0.8 : 0, sub: first < monthStart(ymOf(today)) ? `${eur(nw - before, { sign: true })} seit Monatsbeginn` : 'alles zusammen', short: 'Vermögen' },
-    a, av, nw,
+    bar: { label: 'Dein Bargeld', short: 'Bargeld', v: p.cash, ratio: p.cash > 0 ? clamp(p.free / p.cash) : 0, bad: p.cash < 0, over: lack, mood: p.cash < 0 ? 1 : lack ? 0.75 : p.list.length && p.free < p.cash * 0.2 ? 0.4 : 0,
+      sub: p.list.length ? (lack ? `für Rechnungen fehlen ${eur(-p.free)}` : `nach Rechnungen bleiben ${eur(p.free)}`) : p.count ? 'nichts fällig' : 'alles frei' },
+    kosten: { label: 'Alle Rechnungen im Monat', short: 'Rechnungen', v: p.monthly, ratio: p.monthly ? clamp(p.cash / p.monthly) : 0, over: p.cash < p.monthly, mood: 0.15, sub: p.count ? `${plural(p.count, 'Vertrag', 'Verträge')}, ${eur(p.yearly)} im Jahr` : 'noch keine Verträge' },
+    rest: { label: lack ? 'Dir fehlen' : 'Bleibt übrig', short: lack ? 'Fehlt' : 'Übrig', v: Math.abs(p.free), ratio: p.cash > 0 ? clamp(p.free / p.cash) : 0, bad: lack, over: lack, mood: lack ? 1 : 0, sub: `nach allen Rechnungen der nächsten ${p.days} Tage` },
   };
 }
 
-export function accountCard(S, a, today, i = 0) {
-  const b = balanceAt(S, a, today);
-  return `<a class="card c-${a.type}" href="${a.type === 'bar' ? '#/bargeld' : '#/konto/' + esc(a.id)}" style="--n:${i}">${rosette(a.id)}<span class="card-t">${icon(ACCOUNT_TYPES[a.type].icon)}<span>${esc(a.name)}</span></span><span class="card-b">${num('acc-' + esc(a.id), b, { fmt: 'eur' })}</span><span class="card-k">${ACCOUNT_TYPES[a.type].name}</span></a>`;
+const reminder = (r, i) => { const a = r.action; return `<article class="rem ${r.level}" style="--n:${i}"><span class="badge l-${r.level}">${icon(r.icon)}</span><div><h3>${esc(r.title)}</h3><p>${esc(r.text)}</p>${!a ? '' : a.href ? `<a class="link" href="${esc(a.href)}">${esc(a.label)}</a>` : btn((a.act === 'bookDue' ? icon('check') : '') + esc(a.label), a.act, a.data || {}, a.act === 'bookDue' ? 'btn small' : 'link')}</div></article>`; };
+
+/* Karte für eine Rechnung, je näher der Termin, desto wärmer */
+export function billCard(S, x, today, i = 0) {
+  const n = daysBetween(today, x.date), first = x.date === x.ref.nextPayment;
+  return `<article class="card bill ${n <= 0 ? 'b-now' : n <= 3 ? 'b-soon' : 'b-later'}" style="--n:${i}">${rosette(x.ref.id)}<a class="card-t" href="#/abo/${esc(x.ref.id)}">${icon(catOf(S, x.categoryId)?.icon || 'receipt')}<span>${esc(x.name)}</span></a>
+    <span class="card-b">${eur(x.amount)}</span><span class="card-f"><span class="card-k">${n < 0 ? `seit ${plural(-n, 'Tag', 'Tagen')} fällig` : n === 0 ? 'heute fällig' : `${dateShort(x.date, today)}, ${inDays(x.date, today)}`}</span>${first && n <= 7 ? btn('Bezahlt', 'bookDue', { kind: 'contract', id: x.ref.id }, 'pay-b') : ''}</span></article>`;
 }
 
-const reminder = (r, i) => `<article class="rem ${r.level}" style="--n:${i}"><span class="badge l-${r.level}">${icon(r.icon)}</span><div><h3>${esc(r.title)}</h3><p>${esc(r.text)}</p>${r.action ? (r.action.href ? `<a class="link" href="${esc(r.action.href)}">${esc(r.action.label)}</a>` : btn(esc(r.action.label), r.action.act, {}, 'link')) : ''}</div></article>`;
-
 export function dashboard(S, today) {
-  const M = modes(S, today), mode = M[ui.dial] ? ui.dial : 'heute', m = M[mode], ym = ymOf(today), hour = new Date().getHours();
+  const p = purse(S, today), M = modes(p), mode = M[ui.dial] ? ui.dial : 'bar', m = M[mode], hour = new Date().getHours();
   const hello = hour < 5 ? 'Gute Nacht' : hour < 11 ? 'Guten Morgen' : hour < 18 ? 'Guten Tag' : 'Guten Abend';
-  const cash = S.accounts.find((a) => a.type === 'bar' && !a.archived), rest = Object.keys(M).filter((k) => ['heute', 'monat', 'vermoegen'].includes(k) && k !== mode);
-  const line = restLine(M.a, S.settings.tone, hour);
+  const n = p.next ? daysBetween(today, p.next.nextPayment) : null;
 
   const hero = `<div class="hud" data-dial data-mood="${m.mood}">
-    <button type="button" class="dial" data-scale="${mode}" data-ratio="${m.ratio.toFixed(4)}" ${act(mode === 'heute' ? 'explainRest' : mode === 'monat' ? 'openAvail' : 'openWealth')} aria-label="${esc(m.label)}: ${esc(eur(m.v))}. Berechnung anzeigen">
-      ${dialScale(m.ratio, m.over)}<span class="dial-in"><span class="dial-l">${esc(m.label)}</span>${num('dial-' + mode, m.v, { id: 'heroValue', cls: 'dial-n' + (m.over ? ' bad' : '') + (Math.abs(m.v) >= 1000000 ? ' s3' : Math.abs(m.v) >= 100000 ? ' s2' : ''), up: true })}<span class="dial-s">${esc(m.sub)}</span></span></button>
-    <div class="subs">${rest.map((k) => `<button type="button" class="sub" ${act('dial', { v: k })}><span class="sub-d" data-scale="s-${k}" data-ratio="${M[k].ratio.toFixed(4)}">${dialScale(M[k].ratio, M[k].over)}<b>${short(M[k].over && k === 'heute' ? -M[k].v : M[k].v)}</b></span><span>${M[k].short}</span></button>`).join('')}
-      <${cash ? 'a href="#/bargeld"' : `button type="button" ${act('countCash')}`} class="sub"><span class="sub-d cash">${icon('banknote')}<b>${cash ? short(balanceAt(S, cash, today)) : 'zählen'}</b></span><span>Bargeld</span></${cash ? 'a' : 'button'}></div>
-    ${mode === 'heute' ? `<p class="say">${esc(line[1])}</p>` : ''}
-    <div class="quick-a">${[['newTx', 'shopping-basket', 'Gekauft', {}], ['newTx', 'arrow-down-left', 'Bekommen', { t: 'income' }], ['countCash', 'banknote', 'Bargeld', {}], ['newTransfer', 'arrow-left-right', 'Umbuchen', {}]].map(([a, i, l, d]) => `<button type="button" ${act(a, d)}><span>${icon(i)}</span>${l}</button>`).join('')}</div>
+    <button type="button" class="dial" data-scale="${mode}" data-ratio="${m.ratio.toFixed(4)}" ${act('explain')} aria-label="${esc(m.label)}: ${esc(eur(m.v))}. Berechnung anzeigen">
+      ${dialScale(m.ratio, m.over)}<span class="dial-in"><span class="dial-l">${esc(m.label)}</span>${num('dial-' + mode, m.v, { id: 'heroValue', cls: 'dial-n' + (m.bad ? ' bad' : '') + (Math.abs(m.v) >= 1000000 ? ' s3' : Math.abs(m.v) >= 100000 ? ' s2' : ''), up: true })}<span class="dial-s">${esc(m.sub)}</span></span></button>
+    <div class="subs">${Object.keys(M).filter((k) => k !== mode).map((k) => `<button type="button" class="sub" ${act('dial', { v: k })}><span class="sub-d" data-scale="s-${k}" data-ratio="${M[k].ratio.toFixed(4)}">${dialScale(M[k].ratio, M[k].over)}<b>${short(M[k].v)}</b></span><span>${M[k].short}</span></button>`).join('')}
+      ${p.next ? `<a href="#/zahlungen" class="sub"><span class="sub-d cash${n <= 0 ? ' hot' : ''}">${icon('calendar-clock')}<b>${n < 0 ? 'fällig' : n === 0 ? 'heute' : plural(n, 'Tag', 'Tage')}</b></span><span>Nächste</span></a>` : `<button type="button" ${act('addContracts')} class="sub"><span class="sub-d cash">${icon('image-plus')}<b>neu</b></span><span>Vertrag</span></button>`}</div>
+    <p class="say">${esc(cashLine(p, today, S.settings.tone))}</p>
+    <div class="quick-a">${[['newTx', 'shopping-basket', 'Gekauft', {}], ['newTx', 'hand-coins', 'Bekommen', { t: 'income' }], ['countCash', 'banknote', 'Zählen', {}], ['addContracts', 'image-plus', 'Vertrag', {}]].map(([a, i, l, d]) => `<button type="button" ${act(a, d)}><span>${icon(i)}</span>${l}</button>`).join('')}</div>
   </div>`;
 
-  const body = sectionList(S).filter((x) => x.on).map((x) => sections[x.id](S, today, M, ym)).join('');
+  const body = sectionList(S).filter((x) => x.on).map((x) => sections[x.id](S, today, p)).join('');
   const lock = ui.locked ? `<button type="button" class="tb" ${act('lockNow')} aria-label="Jetzt sperren">${icon('lock')}</button>` : '';
-  return { title: S.settings.name ? `${hello}, ${S.settings.name}` : hello, alt: mode === 'heute' && M.a.state !== 'none' ? (m.over && M.a.per > 0 ? `${eur(m.v)} drüber` : `Heute noch ${eur(Math.max(0, m.v))}`) : `${m.label}: ${eur(m.v)}`, hero, body: body || panel(empty('layout-dashboard', 'Alles ausgeblendet', 'Hol dir Bereiche in der Übersicht zurück.', btn('Übersicht anpassen', 'goCustom'))), big: true,
+  return { title: S.settings.name ? `${hello}, ${S.settings.name}` : hello, alt: `${m.short}: ${eur(m.v)}`, hero, body: body || panel(empty('layout-dashboard', 'Alles ausgeblendet', 'Hol dir Bereiche in der Übersicht zurück.', btn('Übersicht anpassen', 'goCustom'))), big: true,
     actions: `${lock}<button type="button" class="tb" ${act('toggleHide')} aria-label="${isHidden() ? 'Beträge anzeigen' : 'Beträge ausblenden'}">${icon(isHidden() ? 'eye-off' : 'eye')}</button>` };
 }
 
 const sections = {
   erinnerungen(S, today) {
-    const l = coach(S, today).filter((r) => r.id !== 'rest' && !(ui.hushed || []).includes(r.id));
-    return l.length ? `${head('Erinnerungen', more('Einstellen', '#/anpassen'))}<div class="rems">${l.map(reminder).join('')}</div>` : '';
+    const l = coach(S, today);
+    return l.length ? `${head('Erinnerungen', more('Einstellen', '#/anpassen'))}<div class="rems">${l.slice(0, 10).map(reminder).join('')}</div>` : '';
   },
-  konten(S, today) {
-    const l = S.accounts.filter((a) => !a.archived);
-    return `${head('Konten', more('Alle', '#/konten'))}<div class="cards">${l.map((a, i) => accountCard(S, a, today, i)).join('')}<button type="button" class="card add" ${act('newAccount')}>${icon('plus')}<span>Konto hinzufügen</span></button></div>`;
+  rechnungen(S, today, p) {
+    if (!S.contracts.length) return '';
+    return `${head(`Nächste ${p.days} Tage`, more('Alle', '#/zahlungen'))}${p.list.length ? `<div class="cards">${p.list.slice(0, 12).map((x, i) => billCard(S, x, today, i)).join('')}</div>` : panel(`<p class="calm">${icon('circle-check')}In den nächsten ${p.days} Tagen musst du nichts bezahlen.</p>`)}`;
   },
-  monat(S, today, M, ym) {
-    const st = monthStats(S, ym, today), fix = fixedCosts(S, today);
-    return `${head(monthName(ym), more('Analysen', '#/analysen'))}<section class="panel quad">
-      <a href="#/buchungen?type=income&m=${ym}"><span class="lab">Einnahmen</span><b class="in">${eur(st.income, { round: true })}</b></a>
-      <a href="#/buchungen?type=expense&m=${ym}"><span class="lab">Ausgaben</span><b>${eur(st.expense, { round: true })}</b></a>
-      <a href="#/abos"><span class="lab">Fixkosten pro Monat</span><b>${eur(fix.monthly, { round: true })}</b></a>
-      <a href="#/analysen"><span class="lab">Sparquote</span><b>${pct(st.rate)}</b></a></section>`;
+  kosten(S, today, p) {
+    const l = costList(S, today), once = l.filter((x) => INTERVALS[x.c.interval].once);
+    if (!l.length) return `${head('Deine Verträge')}${panel(empty('image-plus', 'Schick mir deine Rechnungen', 'Screenshot auswählen oder reinschreiben. Ich rechne aus, was du insgesamt brauchst und was jede einzeln kostet.', btn('Verträge hinzufügen', 'addContracts')))}`;
+    return `${head('Alle Verträge zusammen', more('Alle ansehen', '#/abos'))}<section class="panel sumup"><div class="sum3"><div><span class="lab">Im Monat</span><b>${eur(p.monthly)}</b></div><div><span class="lab">Nächste ${p.days} Tage</span><b>${eur(p.need)}</b></div><div><span class="lab">Im Jahr</span><b>${eur(p.yearly, { round: true })}</b></div></div>
+      <div class="bars">${l.slice(0, 6).map((x) => costRow(S, x, today)).join('')}</div>${l.length > 6 ? `<p class="fine">und ${l.length - 6} weitere</p>` : ''}${once.length ? `<p class="fine">Einmalige Rechnungen zählen nur bei den nächsten ${p.days} Tagen mit.</p>` : ''}</section>`;
   },
-  verfuegbar(S, today, M) {
-    const av = M.av, share = av.liquid > 0 ? Math.max(0, av.free) / av.liquid : 0;
-    const next = daysBetween(today, av.end) <= 6 ? upcoming(S, today, addDays(av.end, 5)).filter((x) => x.date > av.end) : [], nOut = sum(next.filter((x) => x.type !== 'income'), (x) => x.amount), nIn = sum(next.filter((x) => x.type === 'income'), (x) => x.amount);
-    const ahead = nOut ? `<span class="fine ahead">Bis zum ${dateShort(addDays(av.end, 5), av.end)} gehen danach ${eur(nOut)} ab${nIn ? `, ${eur(nIn)} kommen rein` : ''}.</span>` : '';
-    return `<details class="panel avail gap" id="avail"${ui.availOpen ? ' open' : ''}><summary><span class="lab">Verfügbar bis Monatsende</span><span class="big">${eurBig(av.free)}</span>
-      ${av.liquid > 0 ? `<span class="split" aria-hidden="true"><i class="free" style="flex:${share.toFixed(3)}"></i>${share < 1 ? `<i class="plan" style="flex:${(1 - share).toFixed(3)}"></i>` : ''}</span>` : ''}
-      <span class="legend"><span><i class="k free"></i>frei</span>${av.planned ? `<span><i class="k plan"></i>${eur(av.planned)} verplant</span>` : '<span>nichts mehr verplant</span>'}<span class="how">Berechnung${icon('chevron-down')}</span></span>${ahead}</summary>
-      <dl class="calc">${av.accounts.map((a) => `<div><dt>${esc(a.name)}</dt><dd>${eur(balanceAt(S, a, today))}</dd></div>`).join('')}${av.out.map((x) => `<div><dt>${esc(x.name || 'Zahlung')}, ${dateShort(x.date, today)}</dt><dd>${eur(-x.amount)}</dd></div>`).join('')}<div class="total"><dt>Verfügbar</dt><dd>${eur(av.free)}</dd></div></dl>
-      ${av.expected ? `<p class="fine">Noch erwartete Einnahmen von ${eur(av.expected)} sind nicht eingerechnet.</p>` : ''}<p class="fine">Spar- und Vermögenskonten zählen nicht dazu. Das stellst du je Konto ein.</p></details>`;
+  letzte(S, today) {
+    const l = S.transactions.filter((t) => t.date <= today).sort((a, b) => b.date.localeCompare(a.date) || (b.createdAt || 0) - (a.createdAt || 0)).slice(0, 4);
+    return `${head('Letzte Einträge', l.length ? more('Alle', '#/buchungen') : '')}${l.length ? panel(l.map((t) => txRow(S, t, today)).join(''), 'list') : panel(empty('shopping-basket', 'Noch nichts gekauft', 'Trag deinen ersten Kauf ein. Er wird sofort von deinem Bargeld abgezogen.', btn('Kauf eintragen', 'newTx')))}`;
   },
-  prognose(S, today, M, ym) {
-    const f = forecast(S, today), st = monthStats(S, ym, today);
-    if (f.quality === 'keine') return '';
-    return `<a class="panel fcast gap" href="#/analysen"><span class="lab">Prognose zum Monatsende</span><span class="fc-row"><b class="${f.result >= 0 ? 'in' : 'out'}">${eur(f.result, { sign: true, round: true })}</b><span>${f.result >= 0 ? 'bleiben voraussichtlich übrig' : 'fehlen voraussichtlich'}</span></span>
-      <span class="fc-bar" aria-hidden="true"><i class="done" style="width:${(Math.min(1, st.expense / Math.max(1, f.expense, f.income)) * 100).toFixed(1)}%"></i><i class="exp" style="width:${(Math.min(1, (f.expense - st.expense) / Math.max(1, f.expense, f.income)) * 100).toFixed(1)}%"></i></span>
-      <span class="fine">${eur(st.expense, { round: true })} ausgegeben, ${eur(f.expense, { round: true })} bis Monatsende erwartet${f.quality === 'gut' ? '' : '. Noch eine grobe Schätzung'}</span></a>`;
+  monat(S, today, p) {
+    const ym = ymOf(today), st = monthStats(S, ym, today); if (!st.count) return '';
+    return `${head(monthName(ym), more('Analysen', '#/analysen'))}<section class="panel quad"><a href="#/buchungen?type=income&m=${ym}"><span class="lab">Bekommen</span><b class="in">${eur(st.income, { round: true })}</b></a><a href="#/buchungen?type=expense&m=${ym}"><span class="lab">Ausgegeben</span><b>${eur(st.expense, { round: true })}</b></a></section>`;
   },
-  zahlungen(S, today) {
-    const plan = upcoming(S, today, addDays(today, 30));
-    return `${head('Anstehende Zahlungen', plan.length ? more('Alle', '#/zahlungen') : '')}${plan.length ? panel(plan.slice(0, 4).map((x) => planRow(S, x, today)).join(''), 'list') : panel(empty('calendar-clock', 'Nichts geplant', 'Trag Abos und regelmäßige Zahlungen ein, dann siehst du hier, was als Nächstes abgeht.', btn('Abo hinzufügen', 'newContract')))}`;
-  },
-  budgets(S, today, M, ym) {
-    const b = budgetStatus(S, ym, today);
-    return `${head('Budgets', b.length ? more('Alle', '#/budgets') : '')}${b.length ? panel(b.slice(0, 4).map((x) => budgetRow(S, x)).join(''), 'list') : panel(empty('gauge', 'Noch kein Budget', 'Mit einem Limit pro Monat merkst du früh, wenn es mehr wird. Es fließt auch in „Heute übrig“ ein.', btn('Budget festlegen', 'newBudget')))}`;
+  budgets(S, today) {
+    const b = budgetStatus(S, ymOf(today), today);
+    return `${head('Budgets', b.length ? more('Alle', '#/budgets') : '')}${b.length ? panel(b.slice(0, 4).map((x) => budgetRow(S, x)).join(''), 'list') : panel(empty('gauge', 'Noch kein Budget', 'Mit einem Limit pro Monat merkst du früh, wenn es mehr wird.', btn('Budget festlegen', 'newBudget')))}`;
   },
   ziele(S, today) {
     return `${head('Sparziele', S.goals.length ? more('Alle', '#/ziele') : '')}${S.goals.length ? panel(S.goals.slice(0, 3).map((g) => goalRow(S, g, today)).join(''), 'list') : panel(empty('target', 'Worauf sparst du?', 'Leg ein Ziel an und sieh, wann du es erreichst.', btn('Sparziel anlegen', 'newGoal')))}`;
   },
-  vermoegen(S, today, M) {
-    const from = [addDays(today, -182), firstDate(S, today)].sort().pop(), pts = wealthSeries(S, from, today);
-    if (pts.length < 3) return '';
+  verlauf(S, today) {
+    const from = [addDays(today, -91), firstDate({ ...S, transactions: [], accounts: S.accounts.filter((a) => a.type === 'bar') }, today)].sort().pop(), pts = wealthSeries(S, from, today);
+    if (pts.length < 3) return `${head('Bargeld-Verlauf')}${panel('<p class="fine">Ab dem dritten Tag siehst du hier, wie sich dein Bargeld entwickelt.</p>')}`;
     const d = pts[pts.length - 1].value - pts[0].value;
-    return `<a class="panel night gap" href="#/analysen" id="wealth"><span class="lab">Vermögen, letzte ${daysBetween(from, today) > 150 ? '6 Monate' : daysBetween(from, today) + ' Tage'}</span><span class="fc-row"><b>${eur(M.nw)}</b><span>${eur(d, { sign: true })}</span></span>${chart('line', { points: pts, tone: 'champ', hero: true, height: 110, label: 'Vermögensentwicklung' })}</a>`;
+    return `<a class="panel night gap" href="#/bargeld" id="wealth"><span class="lab">Bargeld, letzte ${plural(daysBetween(from, today), 'Tag', 'Tage')}</span><span class="fc-row"><b>${eur(netWorth(S, today))}</b><span>${eur(d, { sign: true })}</span></span>${chart('line', { points: pts, tone: 'champ', hero: true, height: 110, label: 'Bargeld-Verlauf' })}</a>`;
   },
   assistent(S, today) {
     const tips = insights(S, today).filter((t) => t.id !== 'open' && !t.id.startsWith('w_'));
@@ -120,11 +107,10 @@ const sections = {
   },
 };
 
-/* Erklärung zu „Heute übrig“ */
-export function explainRest(S, today) {
-  const a = allowance(S, today), r = (k, v, t = '') => `<div class="${t}"><dt>${k}</dt><dd>${v}</dd></div>`;
-  const total = S.budgets.find((b) => b.id === 'total');
-  const rows = a.basis === 'limit' ? r('Dein Tageslimit', eur(a.per)) : a.basis === 'budget' ? r('Monatsbudget', eur(total.amount)) + r(`Rest für ${a.days} ${a.days === 1 ? 'Tag' : 'Tage'}, pro Tag`, eur(a.per))
-    : r('Geld auf Alltagskonten heute früh', eur(a.pool + a.planned + a.buffer)) + (a.planned ? r('Noch geplante Zahlungen', eur(-a.planned)) : '') + (a.buffer ? r('Dein Puffer', eur(-a.buffer)) : '') + r(`Geteilt durch ${a.days} ${a.days === 1 ? 'Tag' : 'Tage'}`, eur(a.per));
-  return `<p>Grundlage ist ${esc(basisText(a, today))}.</p><dl class="calc">${rows}${r('Heute schon ausgegeben', eur(-a.spent))}${r(a.rest < 0 ? 'Heute drüber' : 'Heute übrig', eur(a.rest), 'total')}${a.tomorrow != null ? r('Ab morgen pro Tag', eur(a.tomorrow)) : ''}</dl><p class="fine">Verträge und wiederkehrende Zahlungen zählen nicht als Tagesausgabe, weil sie schon eingeplant sind. Unter „Anpassen“ kannst du einen Puffer oder ein eigenes Tageslimit festlegen.</p>`;
+/* So kommen die Zahlen zustande */
+export function explainPurse(S, today) {
+  const p = purse(S, today), r = (k, v, t = '') => `<div class="${t}"><dt>${k}</dt><dd>${v}</dd></div>`, mine = p.list.filter((x) => x.accountId === p.acc?.id);
+  return `<dl class="calc">${r('Bargeld jetzt', eur(p.cash))}${mine.map((x) => r(`${esc(x.name)}<small>${x.date < today ? 'überfällig' : dateShort(x.date, today)}</small>`, eur(-x.amount))).join('')}${r(p.free < 0 ? 'Es fehlen' : 'Bleibt übrig', `<span class="${p.free < 0 ? 'out' : ''}">${eur(Math.abs(p.free))}</span>`, 'total')}</dl>
+    ${p.money.length ? `<p class="fine">Noch nicht mitgezählt: ${p.money.slice(0, 3).map((x) => `${esc(x.name)} ${eur(x.amount)} am ${dateShort(x.date, today)}`).join(', ')}.</p>` : ''}${p.other ? `<p class="fine">Dazu ${eur(p.other)} für Rechnungen, die nicht vom Bargeld abgehen.</p>` : ''}
+    <p class="fine">Gezählt werden alle Rechnungen der nächsten ${p.days} Tage. ${p.count ? `Auf den Monat umgerechnet kosten deine ${plural(p.count, 'Vertrag', 'Verträge')} ${eur(p.monthly)}.` : 'Du hast noch keine Verträge eingetragen.'}</p>`;
 }

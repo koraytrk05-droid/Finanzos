@@ -7,7 +7,7 @@
     if (/^(anthrazit|blau|bordeaux)$/.test(l || '')) document.documentElement.dataset.look = l;
   } catch (e) { /* ohne gespeichertes Farbschema gilt die iPhone-Einstellung */ }
 
-  var FILES = ['styles.css', 'app.js', 'util.js', 'data.js', 'db.js', 'store.js', 'engine.js', 'parser.js', 'assistant.js', 'charts.js', 'icons.js', 'views.js', 'forms.js', 'fx.js', 'hud.js', 'buy.js', 'coach.js', 'bank.js', 'lock.js', 'lockui.js', 'options.js', 'sw.js', 'manifest.json', 'icon-180.png', 'icon-192.png', 'icon-512.png'];
+  var FILES = ['styles.css', 'app.js', 'util.js', 'data.js', 'db.js', 'store.js', 'engine.js', 'parser.js', 'assistant.js', 'charts.js', 'icons.js', 'views.js', 'forms.js', 'fx.js', 'hud.js', 'buy.js', 'coach.js', 'add.js', 'scan.js', 'ocr.js', 'remind.js', 'umzug.js', 'lock.js', 'lockui.js', 'options.js', 'sw.js', 'manifest.json', 'icon-180.png', 'icon-192.png', 'icon-512.png'];
   var shown = false;
 
   function report(reason) {

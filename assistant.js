@@ -1,12 +1,12 @@
 /* Finanzos – Finanzassistent.
    Arbeitet mit festen, nachvollziehbaren Regeln auf deinen eigenen Daten. Keine KI, kein Internet.
-   Er liest nur: Es gibt hier keine Funktion, die Geld bewegt oder Buchungen ändert. */
+   Er liest nur: Es gibt hier keine Funktion, die Geld bewegt oder Einträge ändert. */
 
 import { INTERVALS } from './data.js';
 import { findMerchant, takeAmount } from './parser.js';
 import {
-  available, balanceAt, budgetStatus, budgetSuggestion, cancelBy, catOf, compareMonths, contractPayments, contractRuns, contractTotals,
-  detectSubscriptions, duplicates, fixedCosts, forecast, goalStatus, isFixed, liquidAccounts, lowPoint, monthlyOf, monthsBack, monthStats, netWorth,
+  budgetStatus, budgetSuggestion, cancelBy, catOf, compareMonths, contractPayments, contractRuns, contractTotals, costList,
+  detectSubscriptions, duplicates, fixedCosts, forecast, goalStatus, isFixed, monthlyOf, monthsBack, monthStats, purse,
   unusual, upcoming, yearlyOf,
 } from './engine.js';
 import { addDays, dateLong, dateShort, dayLabel, daysBetween, eur, groupBy, inDays, monthEnd, monthName, MONTHS, monthStart, normKey, pct, plural, sum, todayISO, weekday, ymAdd, ymOf } from './util.js';
@@ -23,18 +23,15 @@ export function insights(S, today = todayISO()) {
 
   /* Offene Zahlungen */
   const plan30 = upcoming(S, today, addDays(today, 30));
-  const open = plan30.filter((x) => x.kind !== 'tx' && x.date <= today && !(x.ref.autoBook || x.ref.auto));
+  const open = plan30.filter((x) => x.kind === 'contract' && x.date <= today && !x.ref.autoBook);
   if (open.length) add('open', 'warn', 'calendar-clock', open.length === 1 ? `${open[0].name} ist fällig` : `${open.length} Zahlungen warten auf Bestätigung`,
-    `${eur(sum(open, (x) => x.amount))} insgesamt. Trag ein, ob die ${open.length === 1 ? 'Zahlung' : 'Zahlungen'} erfolgt ${open.length === 1 ? 'ist' : 'sind'}, damit deine Kontostände stimmen.`,
+    `${eur(sum(open, (x) => x.amount))} insgesamt. Trag ein, ob die ${open.length === 1 ? 'Zahlung' : 'Zahlungen'} erfolgt ${open.length === 1 ? 'ist' : 'sind'}, damit dein Bargeld stimmt.`,
     'Diese Termine sind erreicht und werden nicht automatisch eingetragen.', { label: 'Zahlungen ansehen', href: '#/zahlungen' });
 
-  /* Konto rutscht ins Minus */
-  for (const a of liquidAccounts(S).filter((a) => a.type !== 'kredit')) {
-    const now = balanceAt(S, a, today), low = lowPoint(S, a, today);
-    if (now < 0) add('neg_' + a.id, 'alert', 'triangle-alert', `${a.name} ist im Minus`, `Aktueller Stand: ${eur(now)}. Überziehen kostet meist hohe Zinsen.`, 'Kontostand aus Startstand und allen Buchungen.', { label: 'Konto öffnen', href: '#/konto/' + a.id });
-    else if (low.value < 0) add('low_' + a.id, 'alert', 'triangle-alert', `${a.name} reicht voraussichtlich nicht`,
-      `Am ${dateLong(low.date)} fehlen etwa ${eur(-low.value)}${low.cause ? `, wenn ${low.cause} abgebucht wird` : ''}.`, 'Heutiger Stand plus alle geplanten Einnahmen, minus alle geplanten Zahlungen der nächsten 30 Tage. Spontane Ausgaben sind noch nicht enthalten.', { label: 'Zahlungen ansehen', href: '#/zahlungen' });
-  }
+  /* Bargeld reicht nicht */
+  const pu = purse(S, today);
+  if (pu.cash < 0) add('neg', 'alert', 'triangle-alert', 'Dein Bargeld steht im Minus', `Aktueller Stand: ${eur(pu.cash)}. Da fehlt ein Eintrag. Zähl kurz nach.`, 'Dein Startbetrag und alle Einträge.', { label: 'Bargeld öffnen', href: '#/bargeld' });
+  else if (pu.gap) add('low', 'alert', 'triangle-alert', 'Dein Bargeld reicht voraussichtlich nicht', `Am ${dateLong(pu.gap.date)} fehlen ${eur(pu.gap.missing)}, wenn ${pu.gap.name} fällig ist.`, 'Dein Bargeld plus angekündigtes Geld, minus alle Rechnungen der nächsten 30 Tage. Spontane Käufe sind noch nicht enthalten.', { label: 'Rechnungen ansehen', href: '#/zahlungen' });
 
   /* Budgets */
   for (const b of budgetStatus(S, ym, today).sort((x, y) => (y.state === 'over') - (x.state === 'over'))) {
@@ -61,14 +58,14 @@ export function insights(S, today = todayISO()) {
     if (after) add('ka_' + after.id, 'alert', 'triangle-alert', `${c.provider} hat trotz Kündigung abgebucht`, `${eur(after.amount)} am ${dateLong(after.date)}, Vertragsende war der ${dateLong(c.endsOn)}. Halte deine Kündigungsbestätigung bereit.`, 'Buchung beim gleichen Anbieter nach dem Vertragsende.', act);
     if (contractRuns(c, today) && pays.length >= 1 && pays[0].amount > c.amount * 1.01) add('pe_' + pays[0].id, 'warn', 'trending-up', `${c.provider} ist teurer geworden`, `Zuletzt ${eur(pays[0].amount)} statt ${eur(c.amount)}. Aufs Jahr gerechnet sind das ${eur(yearlyOf(pays[0].amount - c.amount, c.interval))} mehr.`, 'Letzte Zahlung verglichen mit dem Betrag im Vertrag.', act);
   }
-  if (tot.unused.length) add('nutz', 'tip', 'scissors', `${eur(tot.savings, { round: true })} im Jahr möglich`, `${tot.unused.map((c) => c.provider).slice(0, 3).join(', ')}${tot.unused.length > 3 ? ' und weitere' : ''}: Du nutzt ${tot.unused.length === 1 ? 'diesen Vertrag' : 'diese Verträge'} selten oder nie.`, 'Jahreskosten aller laufenden Verträge, die du als „selten“ oder „nie“ genutzt markiert hast.', { label: 'Abos ansehen', href: '#/abos' });
-  for (const g of tot.groups) add('grp_' + g.name + g.items.length, 'tip', 'layers', `${g.items.length} Dienste für ${g.name}`, `${g.items.map((c) => c.provider).join(', ')} kosten zusammen ${eur(g.yearly, { round: true })} im Jahr. Abwechselnd buchen statt parallel spart einen Teil davon.`, 'Mehrere laufende Verträge aus derselben Gruppe.', { label: 'Abos ansehen', href: '#/abos' });
+  if (tot.unused.length) add('nutz', 'tip', 'scissors', `${eur(tot.savings, { round: true })} im Jahr möglich`, `${tot.unused.map((c) => c.provider).slice(0, 3).join(', ')}${tot.unused.length > 3 ? ' und weitere' : ''}: Du nutzt ${tot.unused.length === 1 ? 'diesen Vertrag' : 'diese Verträge'} selten oder nie.`, 'Jahreskosten aller laufenden Verträge, die du als „selten“ oder „nie“ genutzt markiert hast.', { label: 'Verträge ansehen', href: '#/abos' });
+  for (const g of tot.groups) add('grp_' + g.name + g.items.length, 'tip', 'layers', `${g.items.length} Dienste für ${g.name}`, `${g.items.map((c) => c.provider).join(', ')} kosten zusammen ${eur(g.yearly, { round: true })} im Jahr. Abwechselnd buchen statt parallel spart einen Teil davon.`, 'Mehrere laufende Verträge aus derselben Gruppe.', { label: 'Verträge ansehen', href: '#/abos' });
   const subs = detectSubscriptions(S, today);
-  if (subs.length) add('sub_' + subs.map((s) => s.key).join('_').slice(0, 60), 'tip', 'repeat', subs.length === 1 ? `${subs[0].name} sieht nach einem Abo aus` : `${subs.length} mögliche Abos gefunden`, subs.slice(0, 3).map((s) => `${s.name} ${eur(s.amount)} ${INTERVALS[s.interval].per}`).join(', ') + '. Bestätige oder verwirf die Vorschläge.', 'Gleicher Händler, ähnlicher Betrag, regelmäßiger Abstand.', { label: 'Vorschläge prüfen', href: '#/abos' });
+  if (subs.length) add('sub_' + subs.map((s) => s.key).join('_').slice(0, 60), 'tip', 'repeat', subs.length === 1 ? `${subs[0].name} sieht nach einem Vertrag aus` : `${subs.length} mögliche Verträge gefunden`, subs.slice(0, 3).map((s) => `${s.name} ${eur(s.amount)} ${INTERVALS[s.interval].per}`).join(', ') + '. Bestätige oder verwirf die Vorschläge.', 'Gleicher Händler, ähnlicher Betrag, regelmäßiger Abstand.', { label: 'Vorschläge prüfen', href: '#/abos' });
 
   /* Auffällige Ausgaben */
-  for (const u of unusual(S, today).slice(0, 3)) add('un_' + u.tx.id, 'warn', 'search', `Ungewöhnlich hoch: ${u.tx.merchant || nameOf(u.tx.categoryId)}`, `${eur(u.tx.amount)} am ${dateShort(u.tx.date, today)}. Üblich sind hier etwa ${eur(u.usual, { round: true })}.`, u.kind === 'shop' ? 'Vergleich mit deinen früheren Buchungen bei diesem Händler.' : 'Vergleich mit deinen früheren Buchungen in dieser Kategorie.', { label: 'Buchung ansehen', act: 'editTx', id: u.tx.id });
-  for (const d of duplicates(S, today).slice(0, 2)) add('du_' + d.tx.id, 'warn', 'copy', `Doppelt gebucht? ${d.tx.merchant}`, `Zweimal ${eur(d.tx.amount)} innerhalb eines Tages (${dateShort(d.other.date, today)} und ${dateShort(d.tx.date, today)}).`, 'Gleicher Händler und Betrag an aufeinanderfolgenden Tagen.', { label: 'Buchung ansehen', act: 'editTx', id: d.tx.id });
+  for (const u of unusual(S, today).slice(0, 3)) add('un_' + u.tx.id, 'warn', 'search', `Ungewöhnlich hoch: ${u.tx.merchant || nameOf(u.tx.categoryId)}`, `${eur(u.tx.amount)} am ${dateShort(u.tx.date, today)}. Üblich sind hier etwa ${eur(u.usual, { round: true })}.`, u.kind === 'shop' ? 'Vergleich mit deinen früheren Buchungen bei diesem Händler.' : 'Vergleich mit deinen früheren Buchungen in dieser Kategorie.', { label: 'Eintrag ansehen', act: 'editTx', id: u.tx.id });
+  for (const d of duplicates(S, today).slice(0, 2)) add('du_' + d.tx.id, 'warn', 'copy', `Doppelt eingetragen? ${d.tx.merchant}`, `Zweimal ${eur(d.tx.amount)} innerhalb eines Tages (${dateShort(d.other.date, today)} und ${dateShort(d.tx.date, today)}).`, 'Gleicher Händler und Betrag an aufeinanderfolgenden Tagen.', { label: 'Eintrag ansehen', act: 'editTx', id: d.tx.id });
 
   /* Entwicklung einzelner Kategorien, jeweils bis zum gleichen Monatstag */
   if (day >= 8) {
@@ -78,25 +75,25 @@ export function insights(S, today = todayISO()) {
       for (const m of past) for (const x of compareMonths(S, m, '0000-00', today, day)) avg.set(x.categoryId, (avg.get(x.categoryId) || 0) + x.a / past.length);
       const cur = compareMonths(S, ym, '0000-00', today, day).filter((x) => !catOf(S, x.categoryId)?.fixed);
       const up = cur.map((x) => ({ ...x, avg: avg.get(x.categoryId) || 0 })).filter((x) => x.avg > 2000 && x.a > x.avg * 1.35 && x.a - x.avg > 2500).sort((a, b) => (b.a - b.avg) - (a.a - a.avg))[0];
-      if (up) add(`cu_${up.categoryId}_${ym}`, 'tip', 'trending-up', `Mehr für ${nameOf(up.categoryId)} als sonst`, `${eur(up.a, { round: true })} bis zum ${day}., üblich sind zu diesem Zeitpunkt ${eur(up.avg, { round: true })}.`, `Durchschnitt der letzten ${past.length} Monate bis zum gleichen Tag.`, { label: 'Buchungen ansehen', href: `#/buchungen?cat=${up.categoryId}&m=${ym}` });
+      if (up) add(`cu_${up.categoryId}_${ym}`, 'tip', 'trending-up', `Mehr für ${nameOf(up.categoryId)} als sonst`, `${eur(up.a, { round: true })} bis zum ${day}., üblich sind zu diesem Zeitpunkt ${eur(up.avg, { round: true })}.`, `Durchschnitt der letzten ${past.length} Monate bis zum gleichen Tag.`, { label: 'Einträge ansehen', href: `#/buchungen?cat=${up.categoryId}&m=${ym}` });
       const down = cur.map((x) => ({ ...x, avg: avg.get(x.categoryId) || 0 })).filter((x) => x.avg > 5000 && x.a < x.avg * 0.7).sort((a, b) => (a.a - a.avg) - (b.a - b.avg))[0];
       if (down && day >= 15) add(`cd_${down.categoryId}_${ym}`, 'good', 'trending-down', `Weniger für ${nameOf(down.categoryId)}`, `${eur(down.avg - down.a, { round: true })} unter deinem üblichen Stand am ${day}. des Monats.`, `Durchschnitt der letzten ${past.length} Monate bis zum gleichen Tag.`, { label: 'Analysen öffnen', href: '#/analysen' });
     }
   }
   /* Viele kleine Beträge */
   const small = S.transactions.filter((t) => t.type === 'expense' && t.date.startsWith(ym) && t.date <= today && t.amount < 1000 && !isFixed(S, t));
-  for (const [cid, l] of groupBy(small, (t) => t.categoryId)) if (l.length >= 8 && sum(l, (t) => t.amount) >= 3000) add(`kl_${cid}_${ym}`, 'tip', 'coins', `${l.length} kleine Ausgaben, ${eur(sum(l, (t) => t.amount), { round: true })} zusammen`, `${nameOf(cid)}: im Schnitt ${eur(sum(l, (t) => t.amount) / l.length)}. Jede zweite weglassen spart rund ${eur((sum(l, (t) => t.amount) / 2 / day) * 365, { round: true })} im Jahr.`, 'Einzelbeträge unter 10 € in diesem Monat, aufs Jahr hochgerechnet.', { label: 'Buchungen ansehen', href: `#/buchungen?cat=${cid}&m=${ym}` });
+  for (const [cid, l] of groupBy(small, (t) => t.categoryId)) if (l.length >= 8 && sum(l, (t) => t.amount) >= 3000) add(`kl_${cid}_${ym}`, 'tip', 'coins', `${l.length} kleine Ausgaben, ${eur(sum(l, (t) => t.amount), { round: true })} zusammen`, `${nameOf(cid)}: im Schnitt ${eur(sum(l, (t) => t.amount) / l.length)}. Jede zweite weglassen spart rund ${eur((sum(l, (t) => t.amount) / 2 / day) * 365, { round: true })} im Jahr.`, 'Einzelbeträge unter 10 € in diesem Monat, aufs Jahr hochgerechnet.', { label: 'Einträge ansehen', href: `#/buchungen?cat=${cid}&m=${ym}` });
 
   /* Prognose, Fixkosten, Sparquote */
   const f = forecast(S, today);
-  if (f.quality !== 'keine' && f.quality !== 'grob' && f.income > 0 && f.result < 0) add('pg_' + ym, 'warn', 'trending-down', 'Der Monat endet voraussichtlich im Minus', `Erwartet: ${eur(f.income, { round: true })} Einnahmen, ${eur(f.expense, { round: true })} Ausgaben. Es fehlen ${eur(-f.result, { round: true })}.`, 'Bisherige Buchungen, geplante Zahlungen und dein übliches Tempo bei variablen Ausgaben.', { label: 'Prognose ansehen', href: '#/analysen' });
+  if (f.quality !== 'keine' && f.quality !== 'grob' && f.income > 0 && f.result < 0) add('pg_' + ym, 'warn', 'trending-down', 'Der Monat endet voraussichtlich im Minus', `Erwartet: ${eur(f.income, { round: true })} Einnahmen, ${eur(f.expense, { round: true })} Ausgaben. Es fehlen ${eur(-f.result, { round: true })}.`, 'Bisherige Buchungen, geplante Rechnungen und dein übliches Tempo bei variablen Ausgaben.', { label: 'Prognose ansehen', href: '#/analysen' });
   const fix = fixedCosts(S, today), months = monthsBack(prev, 3).map((m) => monthStats(S, m, today)).filter((m) => m.income > 0);
   const avgInc = months.length ? sum(months, (m) => m.income) / months.length : 0;
-  if (avgInc && fix.monthly > avgInc * 0.5) add('fx_' + ym, 'tip', 'lock', `Fixkosten binden ${pct(fix.monthly / avgInc)} deiner Einnahmen`, `${eur(fix.monthly, { round: true })} im Monat sind fest verplant. Eine verbreitete Faustregel nennt 50 % als Obergrenze.`, 'Laufende Verträge und wiederkehrende Ausgaben im Verhältnis zu deinen durchschnittlichen Einnahmen.', { label: 'Abos ansehen', href: '#/abos' });
+  if (avgInc && fix.monthly > avgInc * 0.5) add('fx_' + ym, 'tip', 'lock', `Fixkosten binden ${pct(fix.monthly / avgInc)} deiner Einnahmen`, `${eur(fix.monthly, { round: true })} im Monat sind fest verplant. Eine verbreitete Faustregel nennt 50 % als Obergrenze.`, 'Laufende Verträge im Verhältnis zu deinen durchschnittlichen Einnahmen.', { label: 'Verträge ansehen', href: '#/abos' });
   if (months.length >= 2) {
     const r = sum(months, (m) => m.result) / sum(months, (m) => m.income);
     if (r >= 0.2) add('sq_' + ym, 'good', 'sprout', `Starke Sparquote: ${pct(r)}`, `In den letzten ${months.length} Monaten blieben im Schnitt ${eur(sum(months, (m) => m.result) / months.length, { round: true })} übrig.`, 'Einnahmen minus Ausgaben, geteilt durch Einnahmen.', { label: 'Analysen öffnen', href: '#/analysen' });
-    else if (r < 0.05) add('sq_' + ym, 'tip', 'sprout', r < 0 ? 'Du gibst mehr aus, als reinkommt' : `Sparquote zuletzt nur ${pct(r)}`, `${months.length === 1 ? 'Im letzten Monat' : `In den letzten ${months.length} Monaten`} lag das Ergebnis im Schnitt bei ${eur(sum(months, (m) => m.result) / months.length, { round: true })}. Ein Dauerauftrag direkt nach dem Gehalt macht Sparen leichter.`, 'Einnahmen minus Ausgaben, geteilt durch Einnahmen.', { label: 'Analysen öffnen', href: '#/analysen' });
+    else if (r < 0.05) add('sq_' + ym, 'tip', 'sprout', r < 0 ? 'Du gibst mehr aus, als reinkommt' : `Sparquote zuletzt nur ${pct(r)}`, `${months.length === 1 ? 'Im letzten Monat' : `In den letzten ${months.length} Monaten`} lag das Ergebnis im Schnitt bei ${eur(sum(months, (m) => m.result) / months.length, { round: true })}. Leg gleich einen festen Betrag zur Seite, wenn Geld kommt.`, 'Einnahmen minus Ausgaben, geteilt durch Einnahmen.', { label: 'Analysen öffnen', href: '#/analysen' });
   }
 
   /* Sparziele */
@@ -118,7 +115,7 @@ export function insights(S, today = todayISO()) {
 
   /* Bald fällig */
   const week = plan30.filter((x) => x.type === 'expense' && x.date > today && x.date <= addDays(today, 7));
-  if (week.length) add('w_' + week[0].key, 'info', 'calendar', `${eur(sum(week, (x) => x.amount), { round: true })} in den nächsten 7 Tagen`, week.slice(0, 3).map((x) => `${x.name || 'Zahlung'} ${inDays(x.date, today)}`).join(', ') + (week.length > 3 ? ` und ${week.length - 3} weitere` : '') + '.', 'Verträge, wiederkehrende und vorgemerkte Buchungen.', { label: 'Zahlungen ansehen', href: '#/zahlungen' });
+  if (week.length) add('w_' + week[0].key, 'info', 'calendar', `${eur(sum(week, (x) => x.amount), { round: true })} in den nächsten 7 Tagen`, week.slice(0, 3).map((x) => `${x.name || 'Zahlung'} ${inDays(x.date, today)}`).join(', ') + (week.length > 3 ? ` und ${week.length - 3} weitere` : '') + '.', 'Deine Verträge und vorgemerkte Einträge.', { label: 'Zahlungen ansehen', href: '#/zahlungen' });
 
   /* Sicherung */
   const last = S.settings.lastBackup, n = S.transactions.length;
@@ -130,7 +127,7 @@ export function insights(S, today = todayISO()) {
 
 /* ---------- Fragen beantworten ---------- */
 
-export const EXAMPLES = ['Wie viel Geld habe ich zur Verfügung?', 'Was habe ich diesen Monat für Lebensmittel ausgegeben?', 'Wo kann ich sparen?', 'Was wird demnächst abgebucht?', 'Wie steht es um meine Budgets?', 'Vergleich mit dem Vormonat', 'Größte Ausgaben diesen Monat', 'Kann ich mir 200 € leisten?'];
+export const EXAMPLES = ['Wie viel brauche ich für alle Rechnungen?', 'Reicht mein Bargeld?', 'Was muss ich demnächst bezahlen?', 'Kann ich mir 50 € leisten?', 'Was habe ich diesen Monat für Lebensmittel ausgegeben?', 'Wo kann ich sparen?', 'Größte Ausgaben diesen Monat', 'Vergleich mit dem Vormonat'];
 
 function period(q, today) {
   const ym = ymOf(today), wd = weekday(today);
@@ -177,19 +174,21 @@ export function answer(S, question, today = todayISO()) {
   const name = (id) => catOf(S, id)?.name || 'Ohne Kategorie';
   const inP = (t) => t.date >= p.from && t.date <= p.to && t.date <= today;
 
-  if (has(/überweis|schick|sende|bezahl(e|en)? (die|meine|das)|kündige/) && !has(/überwiesen|wie viel|wieviel|was|habe ich/)) return ans('Das kann ich nicht', 'Ich kann kein Geld bewegen und keine Verträge kündigen. Ich lese nur deine Daten und erkläre sie. Überweisungen machst du in deiner Banking-App, Kündigungen direkt beim Anbieter.');
+  if (has(/überweis|schick|sende|bezahl(e|en)? (die|meine|das)|kündige/) && !has(/überwiesen|wie viel|wieviel|was|habe ich/)) return ans('Das kann ich nicht', 'Ich kann kein Geld bewegen und keine Verträge kündigen. Ich lese nur deine Daten und erkläre sie. Bezahlen und kündigen musst du selbst, direkt beim Anbieter.');
 
+  const pu = purse(S, today), toBills = { label: 'Rechnungen ansehen', href: '#/zahlungen' };
   if (has(/leisten|drin|kaufen/) && takeAmount(' ' + q + ' ').amount) {
-    const v = takeAmount(' ' + q + ' ').amount, a = available(S, today), f = forecast(S, today);
-    const rows = [{ label: 'Verfügbar bis Monatsende', value: eur(a.free) }, { label: 'Gewünschte Ausgabe', value: eur(-v) }, { label: 'Bleibt übrig', value: eur(a.free - v), strong: true }];
-    if (f.quality !== 'keine') rows.push({ label: 'Üblicher Alltag bis Monatsende', value: eur(-f.variable) });
-    const after = a.free - v - f.variable;
-    return ans(a.free - v < 0 ? `${eur(v)} sind nicht gedeckt` : after < 0 ? `${eur(v)} wären knapp` : `${eur(v)} passen rechnerisch`,
-      a.free - v < 0 ? 'Nach allen geplanten Zahlungen reicht dein verfügbares Geld dafür nicht.' : after < 0 ? 'Die geplanten Zahlungen sind gedeckt, für deine üblichen Alltagsausgaben würde es aber eng.' : 'Geplante Zahlungen und übliche Alltagsausgaben wären weiter gedeckt. Die Entscheidung liegt bei dir.', rows);
+    const v = takeAmount(' ' + q + ' ').amount, left = pu.free - v;
+    return ans(v > pu.cash ? `${eur(v)} hast du nicht in bar` : left < 0 ? `${eur(v)} fehlen dir dann für Rechnungen` : `${eur(v)} passen rechnerisch`,
+      left < 0 ? 'Nach allen Rechnungen der nächsten 30 Tage bleibt dafür nicht genug übrig.' : 'Alle Rechnungen der nächsten 30 Tage wären weiter gedeckt. Die Entscheidung liegt bei dir.',
+      [{ label: 'Bargeld', value: eur(pu.cash) }, { label: 'Rechnungen in 30 Tagen', value: eur(-pu.needCash) }, { label: 'Dein Kauf', value: eur(-v) }, { label: left < 0 ? 'Es fehlen' : 'Bleibt übrig', value: eur(Math.abs(left)), strong: true }], toBills);
   }
-  if (has(/verfügbar|zur verfügung|übrig|frei(es)? geld|noch ausgeben/)) {
-    const a = available(S, today);
-    return ans(`${eur(a.free)} verfügbar`, `Geld auf deinen Alltagskonten abzüglich aller Zahlungen, die bis zum ${dateLong(a.end)} noch geplant sind.`, [{ label: 'Auf Alltagskonten', value: eur(a.liquid) }, { label: 'Bis Monatsende verplant', value: eur(-a.planned) }, { label: 'Noch erwartete Einnahmen', sub: 'nicht eingerechnet', value: eur(a.expected) }], { label: 'Zahlungen ansehen', href: '#/zahlungen' });
+  if (has(/(alle|meine|gesamt|insgesamt|zusammen).*(rechnung|vertr|abo)|(rechnung|vertr|abo).*(insgesamt|zusammen|kosten)|brauche ich|wie viel brauch/)) {
+    const l = costList(S, today);
+    return ans(l.length ? `${eur(pu.monthly)} im Monat für alle Rechnungen` : 'Noch keine Verträge', l.length ? `${plural(l.length, 'Vertrag', 'Verträge')}, ${eur(pu.yearly)} im Jahr. In den nächsten 30 Tagen brauchst du ${eur(pu.need)}.` : 'Schick einen Screenshot oder schreib deine Rechnungen auf, dann rechne ich sie zusammen.', l.map((x) => ({ label: x.c.provider, sub: `${INTERVALS[x.c.interval].name}${x.c.nextPayment ? `, ${inDays(x.c.nextPayment, today)}` : ''}`, value: eur(x.c.amount) })), { label: 'Verträge ansehen', href: '#/abos' });
+  }
+  if (has(/verfügbar|zur verfügung|übrig|frei(es)? geld|noch ausgeben|reicht|bargeld|wie viel geld|wieviel geld|kontostand|vermögen/)) {
+    return ans(pu.free < 0 ? `Dir fehlen ${eur(-pu.free)}` : `${eur(pu.free)} bleiben übrig`, `Dein Bargeld nach allen Rechnungen der nächsten 30 Tage.${pu.money.length ? ` Angekündigtes Geld (${eur(sum(pu.money, (x) => x.amount))}) ist nicht mitgezählt.` : ''}`, [{ label: 'Bargeld', value: eur(pu.cash) }, ...pu.list.filter((x) => x.accountId === pu.acc?.id).slice(0, 8).map((x) => ({ label: x.name, sub: inDays(x.date, today), value: eur(-x.amount) }))], toBills);
   }
   if (has(/budget/)) {
     const b = budgetStatus(S, ym, today);
@@ -206,7 +205,7 @@ export function answer(S, question, today = todayISO()) {
     for (const c of t.unused) rows.push({ label: c.provider, sub: `${c.usage} genutzt`, value: eur(yearlyOf(c.amount, c.interval), { round: true }) + ' / Jahr' });
     const cats = [...monthStats(S, ym, today).byCategory].filter(([id]) => !catOf(S, id)?.fixed).sort((a, b) => b[1] - a[1]).slice(0, 3);
     for (const [id, v] of cats) rows.push({ label: name(id), sub: '10 % weniger als diesen Monat', value: eur(v * 0.1, { round: true }) + ' / Monat' });
-    return ans(t.savings ? `Bis zu ${eur(t.savings, { round: true })} im Jahr bei Abos` : 'Hier lässt sich ansetzen', rows.length ? 'Zuerst selten genutzte Abos, danach deine größten beeinflussbaren Kategorien.' : 'Dafür brauche ich mehr Buchungen. Markiere außerdem bei deinen Abos, wie oft du sie nutzt.', rows, { label: 'Abos ansehen', href: '#/abos' });
+    return ans(t.savings ? `Bis zu ${eur(t.savings, { round: true })} im Jahr bei Verträgen` : 'Hier lässt sich ansetzen', rows.length ? 'Zuerst selten genutzte Verträge, danach deine größten beeinflussbaren Kategorien.' : 'Dafür brauche ich mehr Einträge. Markiere außerdem bei deinen Verträgen, wie oft du sie nutzt.', rows, { label: 'Verträge ansehen', href: '#/abos' });
   }
   if (has(/sparquote|gespart/)) {
     const rows = monthsBack(ym, 6).map((m) => monthStats(S, m, today)).filter((m) => m.income || m.expense).reverse();
@@ -220,13 +219,13 @@ export function answer(S, question, today = todayISO()) {
     const f = forecast(S, today);
     return ans(`Voraussichtlich ${eur(f.result, { sign: true, round: true })} im ${monthName(ym, false)}`, f.quality === 'gut' ? 'Berechnet aus deinen Buchungen, geplanten Zahlungen und deinem üblichen Tempo.' : 'Noch eine grobe Schätzung, weil erst wenige Daten vorliegen.', [{ label: 'Einnahmen erwartet', value: eur(f.income, { round: true }) }, { label: 'Ausgaben bisher', value: eur(-f.actualExpense, { round: true }) }, { label: 'Noch geplante Zahlungen', value: eur(-f.planOut, { round: true }) }, { label: 'Übliche Alltagsausgaben', sub: `${eur(f.daily)} pro Tag, ${plural(f.rest, 'Tag', 'Tage')}`, value: eur(-f.variable, { round: true }) }], { label: 'Analysen öffnen', href: '#/analysen' });
   }
-  if (has(/anstehend|demnächst|abgebucht|fällig|nächste (zahlung|abbuchung|tage)|steht an/)) {
+  if (has(/anstehend|demnächst|abgebucht|fällig|bezahlen|nächste[nr]? (zahlung|abbuchung|rechnung|tage)|steht an/)) {
     const l = upcoming(S, today, addDays(today, 30));
     return ans(l.length ? `${plural(l.length, 'Zahlung', 'Zahlungen')} in 30 Tagen` : 'Nichts geplant', l.length ? `Ausgaben: ${eur(sum(l.filter((x) => x.type === 'expense'), (x) => x.amount))}` : 'In den nächsten 30 Tagen steht nichts an.', l.slice(0, 8).map((x) => ({ label: x.name || 'Zahlung', sub: inDays(x.date, today), value: eur(x.type === 'income' ? x.amount : -x.amount) })), { label: 'Alle ansehen', href: '#/zahlungen' });
   }
   if (has(/abo|vertrag|verträge|fixkosten/)) {
     const t = contractTotals(S, today), f = fixedCosts(S, today);
-    return ans(`${eur(f.monthly)} feste Kosten im Monat`, `${plural(t.running.length, 'laufender Vertrag', 'laufende Verträge')} für ${eur(t.yearly, { round: true })} im Jahr, dazu wiederkehrende Ausgaben.`, f.items.slice(0, 8).map((i) => ({ label: i.name, sub: i.kind === 'contract' ? 'Vertrag' : 'wiederkehrend', value: eur(i.monthly) })), { label: 'Abos ansehen', href: '#/abos' });
+    return ans(`${eur(t.monthly)} im Monat`, `${plural(t.running.length, 'laufender Vertrag', 'laufende Verträge')} für ${eur(t.yearly, { round: true })} im Jahr.`, f.items.slice(0, 12).map((i) => ({ label: i.name, sub: INTERVALS[i.ref.interval].name, value: eur(i.ref.amount) })), { label: 'Verträge ansehen', href: '#/abos' });
   }
   if (has(/größte|höchste|teuerste|meiste/) && !has(/kategorie/)) {
     const l = S.transactions.filter((t) => t.type === 'expense' && inP(t) && (!sub || (sub.kind === 'category' ? t.categoryId === sub.id : normKey(t.merchant) === sub.key))).sort((a, b) => b.amount - a.amount).slice(0, 6);
@@ -240,10 +239,7 @@ export function answer(S, question, today = todayISO()) {
   }
   if (has(/einnahme|verdient|gehalt|bekommen|eingenommen/)) {
     const l = S.transactions.filter((t) => t.type === 'income' && inP(t));
-    return ans(`${eur(sum(l, (t) => t.amount))} Einnahmen ${p.label}`, l.length ? plural(l.length, 'Buchung', 'Buchungen') + '.' : 'Für diesen Zeitraum ist keine Einnahme eingetragen.', [...l].sort((a, b) => b.amount - a.amount).slice(0, 6).map((t) => txRow(t, today)));
-  }
-  if (has(/kontostand|kontostände|vermögen|wie viel geld|wieviel geld|konten/)) {
-    return ans(`${eur(netWorth(S, today))} Gesamtvermögen`, 'Alle Konten zusammen, offene Kreditkartenbeträge abgezogen.', S.accounts.filter((a) => !a.archived).map((a) => ({ label: a.name, value: eur(balanceAt(S, a, today)) })), { label: 'Konten öffnen', href: '#/konten' });
+    return ans(`${eur(sum(l, (t) => t.amount))} Einnahmen ${p.label}`, l.length ? plural(l.length, 'Eintrag', 'Einträge') + '.' : 'Für diesen Zeitraum ist keine Einnahme eingetragen.', [...l].sort((a, b) => b.amount - a.amount).slice(0, 6).map((t) => txRow(t, today)));
   }
   if (sub || has(/ausgegeben|ausgabe|ausgaben|gekostet|kosten|bezahlt/)) {
     const type = sub?.type || 'expense';
@@ -252,7 +248,7 @@ export function answer(S, question, today = todayISO()) {
     if (!l.length) return ans(`Nichts gefunden ${what}`.trim(), `${p.label[0].toUpperCase() + p.label.slice(1)} ist dazu nichts eingetragen.`);
     const rows = sub ? [...l].sort((a, b) => b.date.localeCompare(a.date)).slice(0, 6).map((t) => txRow(t, today))
       : [...groupBy(l, (t) => t.categoryId)].map(([id, x]) => [id, sum(x, (t) => t.amount)]).sort((a, b) => b[1] - a[1]).slice(0, 7).map(([id, x]) => ({ label: name(id), sub: pct(x / v), value: eur(x) }));
-    return ans(`${eur(v)} ${what} ${p.label}`.replace(/\s+/g, ' '), `${plural(l.length, 'Buchung', 'Buchungen')}, im Schnitt ${eur(v / l.length)}.`, rows);
+    return ans(`${eur(v)} ${what} ${p.label}`.replace(/\s+/g, ' '), `${plural(l.length, 'Eintrag', 'Einträge')}, im Schnitt ${eur(v / l.length)}.`, rows);
   }
-  return { ...ans('Das habe ich nicht verstanden', 'Ich arbeite mit festen Regeln und kenne nur bestimmte Themen: Ausgaben und Einnahmen nach Zeitraum, Kategorie oder Händler, Kontostände, verfügbares Geld, Prognose, Abos, Budgets, Sparziele und Sparmöglichkeiten.'), unknown: true };
+  return { ...ans('Das habe ich nicht verstanden', 'Ich arbeite mit festen Regeln und kenne nur bestimmte Themen: Ausgaben und Einnahmen nach Zeitraum, Kategorie oder Laden, Bargeld, Rechnungen und Verträge, Prognose, Budgets, Sparziele und Sparmöglichkeiten.'), unknown: true };
 }

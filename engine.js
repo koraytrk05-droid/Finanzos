@@ -103,15 +103,17 @@ export function compareMonths(S, ymA, ymB, today, untilDay = 31) {
 
 export function nextDate(date, interval, anchorDay) {
   const iv = INTERVALS[interval] || INTERVALS.monthly;
+  if (iv.once) return null;
   return iv.days ? addDays(date, iv.days) : addMonths(date, iv.months, anchorDay || +date.slice(8));
 }
 export const monthlyOf = (amount, interval) => Math.round(amount * (INTERVALS[interval] || INTERVALS.monthly).perMonth);
 export const yearlyOf = (amount, interval) => Math.round(amount * (INTERVALS[interval] || INTERVALS.monthly).perMonth * 12);
-export const matchWindow = (interval) => { const iv = INTERVALS[interval]; return iv.days ? Math.floor(iv.days / 3) : Math.min(10, iv.months * 10); };
+export const matchWindow = (interval) => { const iv = INTERVALS[interval]; return iv.once ? 20 : iv.days ? Math.floor(iv.days / 3) : Math.min(10, iv.months * 10); };
 
 /* Fällt am Datum noch eine Zahlung für diesen Vertrag an? */
 export function contractRuns(c, date) {
   if (c.status === 'abgelaufen') return false;
+  if (c.lastOn && date > c.lastOn) return false; // letzte Rate
   if (c.status === 'gekuendigt') return !!c.endsOn && date <= c.endsOn;
   return true;
 }
@@ -163,16 +165,18 @@ export function dueBookings(S, today, now = Date.now()) {
     if (c.status === 'gekuendigt' && c.endsOn && c.endsOn < today) {
       c = { ...c, status: 'abgelaufen', updatedAt: now, history: [...(c.history || []), { date: today, text: `Vertrag beendet, Kündigung war bestätigt zum ${c.endsOn.split('-').reverse().join('.')}` }] };
     }
+    /* Letzte Rate bezahlt: Der nächste Termin läge hinter dem Ende */
+    if (c.lastOn && c.status !== 'abgelaufen' && c.nextPayment > c.lastOn && c.lastOn < today) c = { ...c, status: 'abgelaufen', updatedAt: now, history: [...(c.history || []), { date: today, text: 'Letzte Zahlung erledigt' }] };
     if (c0.autoBook && c0.nextPayment && c0.status !== 'unbekannt' && c0.status !== 'abgelaufen') {
       let d = c.nextPayment;
-      for (let i = 0; d <= today && i < 500; i++) {
+      for (let i = 0; d && d <= today && i < 500; i++) {
         if (!contractRuns(c0, d)) break;
         const w = matchWindow(c.interval), day = d;
         const manual = S.transactions.some((t) => t.contractId === c.id && Math.abs(daysBetween(t.date, day)) <= w);
         if (!manual) book({ id: `auto_${c.id}_${d}`, type: 'expense', amount: c.amount, date: d, accountId: c.accountId, merchant: c.provider, categoryId: c.categoryId, contractId: c.id });
         d = nextDate(d, c.interval, c.anchorDay);
       }
-      if (d !== c.nextPayment) c = { ...c, nextPayment: d, updatedAt: now };
+      if (d !== c.nextPayment) c = { ...c, nextPayment: d, updatedAt: now, ...(d ? {} : { status: 'abgelaufen', history: [...(c.history || []), { date: today, text: 'Einmalige Rechnung bezahlt' }] }) };
     }
     if (c !== c0) contracts.push(c);
   }
@@ -444,50 +448,34 @@ export function goalStatus(S, g, today) {
   return { saved, left, ratio: g.target ? Math.max(0, Math.min(1, saved / g.target)) : 0, done, rate: Math.round(rate), basis, eta, needed, state, account: acc || null };
 }
 
-/* ---------- Heute übrig ---------- */
+/* ---------- Bargeld und Rechnungen ---------- */
 
-/* Nächster größerer Geldeingang, damit „bis zum Gehalt“ gerechnet werden kann */
-export function nextIncome(S, today, days = 40) {
-  const ids = new Set(liquidAccounts(S).map((a) => a.id));
-  const l = upcoming(S, addDays(today, 1), addDays(today, days)).filter((x) => x.type === 'income' && x.date > today && ids.has(x.accountId));
-  const top = Math.max(0, ...l.map((x) => x.amount));
-  return l.find((x) => x.amount >= top * 0.5) || null;
+export const cashAccount = (S) => S.accounts.find((a) => a.type === 'bar' && !a.archived) || null;
+export const paysCash = (S, c) => c.accountId === cashAccount(S)?.id;
+
+/* Alle Rechnungen, die in den nächsten Tagen fällig werden, überfällige zuerst */
+export const bills = (S, today, days = 30) => scheduled(S, today, addDays(today, days - 1)).filter((x) => x.kind === 'contract');
+
+/* Was ist da, was wird gebraucht, was bleibt */
+export function purse(S, today, days = 30) {
+  const acc = cashAccount(S), cash = acc ? balanceAt(S, acc, today) : 0, list = bills(S, today, days), mine = list.filter((x) => paysCash(S, x.ref));
+  const need = sum(list, (x) => x.amount), needCash = sum(mine, (x) => x.amount), run = S.contracts.filter((c) => contractRuns(c, today) || (c.nextPayment && c.nextPayment <= today && contractRuns(c, c.nextPayment)));
+  const money = upcoming(S, today, addDays(today, days - 1)).filter((x) => x.type === 'income');
+  /* Tag für Tag: Reicht es, auch wenn angekündigtes Geld mitzählt? */
+  let left = cash, plain = cash, gap = null, first = null;
+  for (const x of [...money, ...mine].sort((a, b) => a.date.localeCompare(b.date) || (a.type === 'income' ? -1 : 1))) {
+    left += x.type === 'income' ? x.amount : -x.amount; if (x.type !== 'income') plain -= x.amount;
+    if (left < 0 && (!gap || left < -gap.missing)) gap = { date: x.date < today ? today : x.date, name: x.name, missing: -left };
+    if (plain < 0 && !first) first = { date: x.date < today ? today : x.date, name: x.name };
+  }
+  const next = run.filter((c) => c.nextPayment && contractRuns(c, c.nextPayment)).sort((a, b) => a.nextPayment.localeCompare(b.nextPayment) || b.amount - a.amount)[0] || null;
+  return { acc, cash, list, need, needCash, other: need - needCash, free: cash - needCash, gap, first, next, days, run, count: run.length, monthly: sum(run, (c) => monthlyOf(c.amount, c.interval)), yearly: sum(run, (c) => yearlyOf(c.amount, c.interval)), money };
+}
+
+/* Jeder laufende Vertrag mit seinem Anteil an den Gesamtkosten, teuerster zuerst */
+export function costList(S, today) {
+  const p = purse(S, today), l = p.run.map((c) => ({ c, monthly: monthlyOf(c.amount, c.interval), yearly: yearlyOf(c.amount, c.interval) })).sort((a, b) => b.monthly - a.monthly || b.c.amount - a.c.amount), top = l[0]?.monthly || 1;
+  return l.map((x) => ({ ...x, share: p.monthly ? x.monthly / p.monthly : 0, bar: x.monthly / top }));
 }
 
 export const spentOn = (S, date) => sum(S.transactions.filter((t) => t.type === 'expense' && t.date === date && !t.contractId && !t.recurringId), (t) => t.amount);
-
-/* Wie viel darf heute noch weg? Geld auf Alltagskonten minus Geplantes minus Puffer, verteilt auf die Tage bis zum nächsten Geldeingang.
-   Ein Monatsbudget oder ein eigenes Tageslimit begrenzt zusätzlich. */
-export function allowance(S, today) {
-  const set = S.settings, acc = liquidAccounts(S), ids = new Set(acc.map((a) => a.id));
-  const inc = nextIncome(S, today), end = inc ? addDays(inc.date, -1) : monthEnd(ymOf(today)), days = Math.max(1, daysBetween(today, end) + 1);
-  const planned = sum(upcoming(S, today, end).filter((x) => ids.has(x.accountId) && (x.type === 'expense' || (x.type === 'transfer' && !ids.has(x.toAccountId)))), (x) => x.amount);
-  const spent = spentOn(S, today), spentLiquid = sum(S.transactions.filter((t) => t.type === 'expense' && t.date === today && !t.contractId && !t.recurringId && ids.has(t.accountId)), (t) => t.amount);
-  const buffer = Math.max(0, set.buffer || 0), pool = sum(acc, (a) => balanceAt(S, a, today)) - planned - buffer + spentLiquid;
-  const money = Math.max(0, Math.floor(pool / days));
-  let basis = 'geld', per = money, tomorrow = days > 1 ? Math.max(0, Math.floor((pool - spentLiquid) / (days - 1))) : null, until = end, left = days;
-
-  const total = S.budgets.find((b) => b.id === 'total'), mode = set.allowMode || 'auto';
-  if (total && mode !== 'geld' && mode !== 'limit') {
-    const ym = ymOf(today), me = monthEnd(ym), d = daysBetween(today, me) + 1;
-    const before = sum(S.transactions.filter((t) => t.type === 'expense' && t.date.startsWith(ym) && t.date <= today), (t) => t.amount) - spent;
-    const rest = total.amount - before - sum(upcoming(S, today, me).filter((x) => x.type === 'expense'), (x) => x.amount), v = Math.max(0, Math.floor(rest / d));
-    if (mode === 'budget' || v < money) { basis = 'budget'; per = v; until = me; left = d; tomorrow = d > 1 ? Math.max(0, Math.floor((rest - spent) / (d - 1))) : null; }
-  }
-  if (mode === 'limit' && set.dailyLimit > 0) { basis = 'limit'; per = set.dailyLimit; tomorrow = set.dailyLimit; }
-  const rest = per - spent, ratio = per > 0 ? rest / per : 0;
-  const state = !acc.length ? 'none' : per <= 0 ? 'leer' : rest < 0 ? 'drueber' : ratio <= 0.2 ? 'knapp' : ratio <= 0.5 ? 'halb' : 'frei';
-  return { per, spent, rest, ratio, state, basis, until, days: left, tomorrow, income: inc, planned, buffer, pool, money };
-}
-
-/* Tage in Folge im Rahmen. Das Limit jedes Tages wird beim Öffnen gemerkt. */
-export function streak(S, today) {
-  const log = S.settings.limits || {}, keys = Object.keys(log).sort();
-  let n = 0;
-  for (let d = addDays(today, -1); n < 366; d = addDays(d, -1)) {
-    const k = keys.filter((x) => x <= d).pop();
-    if (!k || !(log[k] > 0) || spentOn(S, d) > log[k]) break;
-    n++;
-  }
-  return n;
-}

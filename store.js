@@ -4,9 +4,10 @@ import * as db from './db.js';
 import { ACCOUNT_TYPES, CONTRACT_STATUS, DEFAULT_CATEGORIES, INTERVALS } from './data.js';
 import { dueBookings } from './engine.js';
 import { createLock } from './lock.js';
+import { moveOps, takeOldOps } from './umzug.js';
 import { isDate, setHidden, todayISO, uid } from './util.js';
 
-export const APP_VERSION = '2.0.0';
+export const APP_VERSION = '3.0.0';
 const FORMAT = 1;
 
 export let S = { accounts: [], transactions: [], categories: [], contracts: [], recurring: [], budgets: [], goals: [], settings: {} };
@@ -67,6 +68,14 @@ export async function processDue(today = todayISO()) {
   await commit([...d.txs.map((t) => put('transactions', t)), ...d.contracts.map((c) => put('contracts', c)), ...d.recurring.map((r) => put('recurring', r))]);
   return d.txs;
 }
+
+/* Daten aus Version 1 und 2 auf „nur Bargeld und Verträge“ umstellen. Vorher entsteht ein Sicherungspunkt. */
+export async function upgrade(today = todayISO(), keep = true) {
+  const ops = moveOps(S, today); if (!ops.length) return false;
+  if (keep) await snapshot('Vor Version 3');
+  await commit(ops, { silent: true }); return true;
+}
+export const takeOld = (today = todayISO()) => commit(takeOldOps(S, today, newTx));
 
 /* ---------- Sicherung ---------- */
 

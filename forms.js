@@ -1,12 +1,13 @@
-/* Finanzos – Eingabeblätter: Buchungen, Konten, Verträge, Budgets, Ziele, Kategorien. */
+/* Finanzos – Eingabeblätter: Buchungen, Verträge, Budgets, Ziele, Kategorien. */
 
-import { ACCOUNT_TYPES, CATEGORY_ICONS, CONTRACT_STATUS, INTERVALS, PAY_METHODS } from './data.js';
-import { balanceAt, budgetSuggestion, cancelBy, catOf, contractRuns, matchContract, matchWindow, nextDate, yearlyOf } from './engine.js';
+import { CATEGORY_ICONS, CONTRACT_STATUS, INTERVALS } from './data.js';
+import { balanceAt, budgetSuggestion, cancelBy, cashAccount, catOf, contractRuns, matchContract, matchWindow, nextDate, yearlyOf } from './engine.js';
 import { afterBuy } from './coach.js';
 import { burst, hideIsland, island, ripple } from './fx.js';
 import { icon } from './icons.js';
 import { buildHistory, parseEntry } from './parser.js';
-import { commit, del, newTx, put, record, S, setting } from './store.js';
+import { commit, del, newTx, put, record, S } from './store.js';
+import { EXTERN } from './umzug.js';
 import { amountInput, dateLong, daysBetween, esc, eur, isDate, normKey, parseAmount, plural, sameName, sum, todayISO, uid } from './util.js';
 
 /* ---------- Hinweisleiste ---------- */
@@ -110,9 +111,9 @@ export const select = (label, name, items, v, hint = '') => f(label, `<div class
 export const segm = (name, items, v) => `<div class="seg f-seg" role="radiogroup">${items.map(([k, t]) => `<label class="${k === v ? 'on' : ''}"><input type="radio" name="${name}" value="${k}"${k === v ? ' checked' : ''}>${t}</label>`).join('')}</div>`;
 export const toggle = (label, name, v, hint = '') => `<div class="f"><label class="line"><span>${label}</span><input type="checkbox" class="switch" name="${name}"${v ? ' checked' : ''}></label>${hint ? `<p class="fine">${hint}</p>` : ''}</div>`;
 const area = (label, name, v = '') => f(label, `<textarea class="input" name="${name}" rows="2" maxlength="300">${esc(v)}</textarea>`);
-export const accItems = (keep) => S.accounts.filter((a) => !a.archived || a.id === keep).map((a) => [a.id, a.name]);
 export const catChips = (kind, v) => `<div class="cats" data-kind="${kind}">${S.categories.filter((c) => c.kind === kind && (!c.archived || c.id === v)).map((c) => `<label class="cat${c.id === v ? ' on' : ''}"><input type="radio" name="categoryId" value="${esc(c.id)}"${c.id === v ? ' checked' : ''}>${icon(c.icon)}<span>${esc(c.name)}</span></label>`).join('')}</div>`;
-const ivItems = Object.entries(INTERVALS).map(([k, v]) => [k, v.name]);
+export const ivItems = Object.entries(INTERVALS).map(([k, v]) => [k, v.name]);
+const ivRepeat = ivItems.filter(([k]) => !INTERVALS[k].once);
 
 function bindFields(form) {
   form.addEventListener('change', (e) => {
@@ -128,42 +129,30 @@ function bindFields(form) {
 }
 export function showChip(n, smooth = false) { const p = n.parentElement; p.scrollTo({ left: n.offsetLeft - p.clientWidth / 2 + n.offsetWidth / 2, behavior: smooth ? 'smooth' : 'auto' }); }
 
-export const defaultAccount = () => {
-  const l = S.accounts.filter((a) => !a.archived);
-  return l.find((a) => a.id === S.settings.defaultAccount) || l.find((a) => a.type === 'giro') || l[0];
-};
-export function needAccount() {
-  if (S.accounts.some((a) => !a.archived)) return false;
-  toast('Leg zuerst ein Konto an, damit Buchungen einen Platz haben.');
-  accountForm();
-  return true;
-}
+export const cash = () => cashAccount(S);
+export function needCash() { if (cash()) return false; toast('Trag zuerst dein Bargeld ein.'); return true; }
 
 /* ---------- Buchung ---------- */
 
 /* Vollständiges Formular: Bearbeiten und seltene Angaben. Für den schnellen Eintrag gibt es buy.js. */
 export function txForm(t0, preset = {}) {
-  if (!t0 && needAccount()) return;
-  if (t0?.type === 'adjust') return adjustEdit(t0);
-  const today = todayISO(), isNew = !t0, def = defaultAccount();
-  const t = t0 || { type: 'expense', amount: null, date: today, accountId: def.id, toAccountId: null, merchant: '', categoryId: null, note: '', contractId: null, ...preset };
-  const others = S.accounts.filter((a) => !a.archived);
-  if (isNew && t.type === 'transfer' && !t.toAccountId) t.toAccountId = others.find((a) => a.id !== t.accountId)?.id;
+  if (!t0 && needCash()) return;
+  if (t0?.type === 'adjust' || t0?.type === 'transfer') return plainEdit(t0);
+  const today = todayISO(), isNew = !t0;
+  const t = t0 || { type: 'expense', amount: null, date: today, accountId: cash().id, toAccountId: null, merchant: '', categoryId: null, note: '', contractId: null, ...preset };
   const runs = S.contracts.filter((c) => contractRuns(c, t.date) || c.id === t.contractId);
   const history = buildHistory(S.transactions), touched = new Set(Object.keys(preset));
   const names = [...new Set([...S.transactions].sort((a, b) => b.date.localeCompare(a.date)).map((x) => x.merchant).filter(Boolean))].slice(0, 60);
 
   sheet({
-    title: isNew ? 'Buchung mit allen Angaben' : 'Buchung bearbeiten', cls: 'tx',
-    primary: isNew ? 'Buchung speichern' : 'Änderungen speichern',
+    title: isNew ? 'Mit allen Angaben' : 'Eintrag bearbeiten', cls: 'tx',
+    primary: isNew ? 'Speichern' : 'Änderungen speichern',
     danger: isNew ? null : { label: icon('trash-2') + 'Löschen', run: () => deleteTx(t0) },
-    body: `${segm('type', [['expense', 'Ausgabe'], ['income', 'Einnahme'], ['transfer', 'Umbuchung']], t.type)}
+    body: `${segm('type', [['expense', 'Ausgegeben'], ['income', 'Bekommen']], t.type)}
       ${money('Betrag', 'amount', t.amount, { big: true })}
-      <div data-for="expense income">${text('<span data-lab>Händler</span>', 'merchant', t.merchant, { list: 'names', ph: 'Zum Beispiel REWE' })}<datalist id="names">${names.map((n) => `<option value="${esc(n)}">`).join('')}</datalist></div>
-      <div class="f" data-for="expense income"><span class="f-l">Kategorie</span><div data-cats>${catChips(t.type === 'income' ? 'income' : 'expense', t.categoryId)}</div></div>
-      <div class="two"><div>${select('<span data-acc>Konto</span>', 'accountId', accItems(t.accountId), t.accountId)}</div><div data-for="transfer">${select('Auf Konto', 'toAccountId', accItems(t.toAccountId), t.toAccountId || others.find((a) => a.id !== t.accountId)?.id)}</div></div>
+      ${text('<span data-lab>Wo oder was</span>', 'merchant', t.merchant, { list: 'names', ph: 'Zum Beispiel REWE' })}<datalist id="names">${names.map((n) => `<option value="${esc(n)}">`).join('')}</datalist>
+      <div class="f"><span class="f-l">Kategorie</span><div data-cats>${catChips(t.type === 'income' ? 'income' : 'expense', t.categoryId)}</div></div>
       ${date('Datum', 'date', t.date)}<p class="fine" data-datehint hidden></p>
-      ${isNew ? `${toggle('Wiederholt sich regelmäßig', 'repeat', false)}<div data-repeat hidden>${select('Rhythmus', 'interval', ivItems, 'monthly', 'Ab dem nächsten Termin trägt Finanzos die Buchung automatisch ein.')}</div>` : ''}
       ${runs.length ? `<div data-for="expense">${select('Gehört zu Vertrag', 'contractId', [['', 'Kein Vertrag'], ...runs.map((c) => [c.id, c.provider])], t.contractId || '')}</div>` : ''}
       ${area('Notiz', 'note', t.note)}`,
     onMount: (form) => {
@@ -173,13 +162,11 @@ export function txForm(t0, preset = {}) {
       const sync = () => {
         const type = el.type.value;
         form.querySelectorAll('[data-for]').forEach((n) => { n.hidden = !n.dataset.for.split(' ').includes(type); });
-        form.querySelector('[data-lab]').textContent = type === 'income' ? 'Von wem' : 'Händler';
-        form.querySelector('[data-acc]').textContent = type === 'transfer' ? 'Von Konto' : 'Konto';
-        if (type !== 'transfer' && type !== kind) setCats(type, null);
-        const a = S.accounts.find((x) => x.id === el.accountId.value), h = form.querySelector('[data-datehint]'), d = el.date.value;
-        h.hidden = !(isDate(d) && a && (d < a.openingDate || d > today));
-        if (!h.hidden) h.textContent = d > today ? 'Liegt in der Zukunft: zählt erst ab diesem Tag und erscheint bis dahin unter „Anstehende Zahlungen“.' : `Liegt vor dem Startstand von ${a.name} (${dateLong(a.openingDate)}). Die Buchung zählt in Auswertungen, der Kontostand bleibt gleich.`;
-        if (el.repeat) form.querySelector('[data-repeat]').hidden = !el.repeat.checked;
+        form.querySelector('[data-lab]').textContent = type === 'income' ? 'Von wem' : 'Wo oder was';
+        if (type !== kind) setCats(type, null);
+        const a = S.accounts.find((x) => x.id === t.accountId), h = form.querySelector('[data-datehint]'), d = el.date.value;
+        h.hidden = !(isDate(d) && a && a.type === 'bar' && (d < a.openingDate || d > today));
+        if (!h.hidden) h.textContent = d > today ? 'Liegt in der Zukunft und zählt erst ab diesem Tag.' : `Liegt vor deinem ersten Eintrag vom ${dateLong(a.openingDate)}. Zählt in den Analysen, dein Bargeld bleibt gleich.`;
       };
       sync();
       form.addEventListener('change', (e) => { if (e.target.name) touched.add(e.target.name); sync(); });
@@ -194,57 +181,39 @@ export function txForm(t0, preset = {}) {
         if (['merchant', 'amount', 'date'].includes(e.target.name)) link();
       });
     },
-    onSubmit: (form) => saveTx(form, t0),
+    onSubmit: async (form) => {
+      const type = form.elements.type.value, o = { type, amount: amount(form, 'amount'), date: val(form, 'date'), accountId: t.accountId, toAccountId: null, note: val(form, 'note'), merchant: val(form, 'merchant'), categoryId: form.elements.categoryId?.value || (type === 'income' ? 'einnahme' : 'sonstiges'), contractId: type === 'expense' ? val(form, 'contractId') || null : null };
+      if (!isDate(o.date)) bad(form, 'date', 'Wähle ein Datum.');
+      if (!catOf(S, o.categoryId)) o.categoryId = S.categories.find((c) => c.kind === type)?.id;
+      await commitTx(o, t0);
+    },
   });
 }
 
-async function saveTx(form, t0) {
-  const type = form.elements.type.value, today = todayISO();
-  const o = { type, amount: amount(form, 'amount'), date: val(form, 'date'), accountId: val(form, 'accountId'), note: val(form, 'note') };
-  if (!isDate(o.date)) bad(form, 'date', 'Wähle ein Datum.');
-  if (!o.accountId) bad(form, 'accountId', 'Wähle ein Konto.');
-  if (type === 'transfer') {
-    o.toAccountId = val(form, 'toAccountId');
-    if (!o.toAccountId || o.toAccountId === o.accountId) bad(form, 'toAccountId', 'Wähle zwei verschiedene Konten.');
-    Object.assign(o, { merchant: '', categoryId: null, contractId: null });
-  } else {
-    o.toAccountId = null;
-    o.merchant = val(form, 'merchant');
-    o.categoryId = form.elements.categoryId?.value || (type === 'income' ? 'einnahme' : 'sonstiges');
-    if (!catOf(S, o.categoryId)) o.categoryId = S.categories.find((c) => c.kind === type)?.id;
-    o.contractId = type === 'expense' ? val(form, 'contractId') || null : null;
-  }
-  await commitTx(o, t0, form.elements.repeat?.checked ? val(form, 'interval') : null);
-}
-
-/* Buchung speichern, Vertrag und Wiederholung mitführen, danach zeigen, was noch übrig ist */
-export async function commitTx(o, t0 = null, interval = null, source = 'manual') {
+/* Eintrag speichern, Vertrag mitführen, danach zeigen, was noch da ist */
+export async function commitTx(o, t0 = null, source = 'manual') {
   const today = todayISO(), type = o.type, t = t0 ? { ...t0, ...o, updatedAt: Date.now() } : newTx({ ...o, source });
   const ops = [], msgs = [];
-  if (!t0 && interval) {
-    const anchorDay = +o.date.slice(8);
-    const r = record({ type, amount: o.amount, merchant: o.merchant || (type === 'transfer' ? 'Umbuchung' : catOf(S, o.categoryId)?.name || ''), categoryId: o.categoryId, accountId: o.accountId, toAccountId: o.toAccountId, interval, nextDate: nextDate(o.date, interval, anchorDay), anchorDay, endDate: null, active: true, auto: true });
-    t.recurringId = r.id; ops.push(put('recurring', r)); msgs.push(`Nächste am ${dateLong(r.nextDate)}`);
-  }
   const c = t.contractId && t.contractId !== t0?.contractId ? S.contracts.find((x) => x.id === t.contractId) : null;
-  if (c?.nextPayment && Math.abs(daysBetween(c.nextPayment, t.date)) <= matchWindow(c.interval)) ops.push(put('contracts', { ...c, nextPayment: nextDate(c.nextPayment, c.interval, c.anchorDay), updatedAt: Date.now() }));
-  if (c) msgs.push(`Mit ${c.provider} verknüpft`);
+  if (c?.nextPayment && Math.abs(daysBetween(c.nextPayment, t.date)) <= matchWindow(c.interval)) ops.push(put('contracts', paid(c)));
+  if (c) msgs.push(`${c.provider} ist damit bezahlt`);
   ops.push(put('transactions', t));
   const before = budgetLevels(today);
   await commit(ops);
   const b = budgetLevels(today).find((x) => x.level > (before.find((y) => y.id === x.id)?.level || 0));
   if (b) msgs.unshift(b.level === 2 ? `${b.name} überschritten` : `${b.name} zu ${Math.floor(b.ratio * 100)} % verbraucht`);
   if (t0) { toast(['Geändert', ...msgs].join('. ')); return t; }
-  const v = eur(t.amount, { show: !S.settings.hideAmounts }), name = t.merchant || catOf(S, t.categoryId)?.name || '', acc = S.accounts.find((x) => x.id === t.accountId);
-  const what = type === 'transfer' ? `${v} umgebucht` : type === 'income' ? `${v} eingetragen` : `${v} ${name ? `bei ${name} ` : ''}von ${acc?.name || 'Konto'} abgezogen`;
-  const daily = type === 'expense' && t.date === today && !t.contractId && !t.recurringId && !(S.settings.remindOff || []).includes('kauf') ? afterBuy(S, today) : null;
+  const v = eur(t.amount, { show: !S.settings.hideAmounts }), name = t.merchant || catOf(S, t.categoryId)?.name || '', a = afterBuy(S, today);
+  const what = type === 'income' ? `${v} dazu${name ? ` (${name})` : ''}` : `${v}${name ? ` für ${name}` : ''} abgezogen`;
+  if (a.extra) msgs.push(a.extra);
   ripple();
-  island({
-    title: daily && daily.text !== 'Gespeichert' ? daily.text : type === 'income' ? 'Geld ist drin' : 'Gespeichert', text: [what, ...msgs].join('. '),
-    ratio: daily ? Math.max(0, daily.a.ratio) : null, icon: b?.level === 2 ? 'triangle-alert' : type === 'transfer' ? 'arrow-left-right' : type === 'income' ? 'arrow-down-left' : 'check',
-    level: b?.level === 2 || daily?.a.rest < 0 ? 'alert' : daily && daily.a.ratio <= 0.2 ? 'warn' : 'good', action: { label: 'Rückgängig', run: () => undo(ops, c) },
-  });
+  island({ title: a.text, text: [what, ...msgs].join('. '), ratio: a.p.list.length ? a.ratio : null, icon: b?.level === 2 ? 'triangle-alert' : type === 'income' ? 'arrow-down-left' : 'check', level: b?.level === 2 ? 'alert' : a.level, action: { label: 'Rückgängig', run: () => undo(ops, c) } });
   return t;
+}
+/* Vertrag nach einer Zahlung: nächster Termin, oder fertig bei einmaligen und letzten Zahlungen */
+export function paid(c, today = todayISO(), skipped = false) {
+  const nd = nextDate(c.nextPayment, c.interval, c.anchorDay), end = !nd || (c.lastOn && nd > c.lastOn);
+  return { ...c, nextPayment: end ? null : nd, updatedAt: Date.now(), ...(end ? { status: 'abgelaufen', history: [...(c.history || []), { date: today, text: skipped ? 'Letzter Termin übersprungen' : INTERVALS[c.interval].once ? 'Einmalige Rechnung bezahlt' : 'Letzte Zahlung erledigt' }] } : {}) };
 }
 function undo(ops, c) {
   commit([...ops.filter((o) => o.store !== 'contracts').map((o) => del(o.store, o.put.id)), ...(c ? [put('contracts', c)] : [])]).then(() => { hideIsland(); toast('Zurückgenommen'); }).catch(fail);
@@ -257,48 +226,27 @@ function budgetLevels(today) {
 }
 export async function deleteTx(t) {
   await commit([del('transactions', t.id)]);
-  toast('Buchung gelöscht', { label: 'Rückgängig', run: () => commit([put('transactions', t)]).catch(fail) });
+  toast('Eintrag gelöscht', { label: 'Rückgängig', run: () => commit([put('transactions', t)]).catch(fail) });
 }
 
-/* ---------- Wiederkehrende Buchung ---------- */
+/* ---------- Regelmäßiges Geld ---------- */
 
-export function recForm(r0) {
-  if (!r0 && needAccount()) return;
-  const today = todayISO(), r = r0 || { type: 'income', amount: null, merchant: '', categoryId: null, accountId: defaultAccount().id, toAccountId: null, interval: 'monthly', nextDate: today, endDate: null, auto: true, active: true };
+export function incomeForm(r0) {
+  if (!r0 && needCash()) return;
+  const today = todayISO(), r = r0 || { type: 'income', amount: null, merchant: '', categoryId: 'gehalt', accountId: cash().id, toAccountId: null, interval: 'monthly', nextDate: '', endDate: null, auto: false, active: true };
   sheet({
-    title: r0 ? 'Wiederkehrende Buchung' : 'Wiederkehrende Buchung anlegen', primary: 'Speichern',
-    danger: r0 ? { label: icon('trash-2') + 'Löschen', run: async () => { if (!(await confirmSheet({ title: 'Wiederholung löschen?', text: 'Bereits eingetragene Buchungen bleiben erhalten. Künftige werden nicht mehr eingetragen.', ok: 'Löschen' }))) return false; await commit([del('recurring', r0.id)]); toast('Wiederholung gelöscht'); } } : null,
-    body: `${segm('type', [['income', 'Einnahme'], ['expense', 'Ausgabe'], ['transfer', 'Umbuchung']], r.type)}${money('Betrag', 'amount', r.amount, { big: true })}
-      ${text('Bezeichnung', 'merchant', r.merchant, { ph: 'Zum Beispiel Gehalt oder Miete' })}
-      <div class="f" data-for="expense income"><span class="f-l">Kategorie</span><div data-cats>${catChips(r.type === 'income' ? 'income' : 'expense', r.categoryId)}</div></div>
-      <div class="two"><div>${select('<span data-acc>Konto</span>', 'accountId', accItems(r.accountId), r.accountId)}</div><div data-for="transfer">${select('Auf Konto', 'toAccountId', accItems(r.toAccountId), r.toAccountId || S.accounts.find((a) => a.id !== r.accountId && !a.archived)?.id)}</div></div>
-      <div class="two"><div>${select('Rhythmus', 'interval', ivItems, r.interval)}</div><div>${date('Nächster Termin', 'nextDate', r.nextDate)}</div></div><p class="fine" data-back hidden></p>
-      ${date('Endet am (optional)', 'endDate', r.endDate)}
-      ${toggle('Automatisch eintragen', 'auto', r.auto, 'Aus: Finanzos fragt dich am Fälligkeitstag, ob die Zahlung erfolgt ist.')}${r0 ? toggle('Aktiv', 'active', r.active) : ''}`,
-    onMount: (form) => {
-      let kind = r.type === 'income' ? 'income' : 'expense';
-      const sync = () => {
-        const type = form.elements.type.value;
-        form.querySelectorAll('[data-for]').forEach((n) => { n.hidden = !n.dataset.for.split(' ').includes(type); });
-        form.querySelector('[data-acc]').textContent = type === 'transfer' ? 'Von Konto' : 'Konto';
-        if (type !== 'transfer' && type !== kind) { kind = type; form.querySelector('[data-cats]').innerHTML = catChips(type, null); }
-        backfill(form, 'nextDate', on(form, 'auto'));
-      };
-      sync(); form.addEventListener('change', sync);
-      form.addEventListener('focusout', (e) => {
-        if (e.target.name !== 'merchant' || form.elements.categoryId?.value) return;
-        const g = parseEntry('1 ' + e.target.value, { today, accounts: [], categories: S.categories }), x = g.found?.category && form.querySelector(`input[name=categoryId][value="${CSS.escape(g.categoryId)}"]`);
-        if (x) { x.checked = true; x.closest('.cat').classList.add('on'); showChip(x.closest('.cat'), true); }
-      });
-    },
+    title: r0 ? 'Regelmäßiges Geld' : 'Was kommt regelmäßig?', primary: 'Speichern',
+    danger: r0 ? { label: icon('trash-2') + 'Löschen', run: async () => { await commit([del('recurring', r0.id)]); toast('Gelöscht', { label: 'Rückgängig', run: () => commit([put('recurring', r0)]).catch(fail) }); } } : null,
+    body: `${money('Betrag', 'amount', r.amount, { big: true })}${text('Von wem oder was', 'merchant', r.merchant, { ph: 'Zum Beispiel Gehalt oder Taschengeld' })}
+      <div class="two"><div>${select('Wie oft', 'interval', ivRepeat, r.interval)}</div><div>${date('Nächstes Mal', 'nextDate', r.nextDate)}</div></div><p class="fine" data-back hidden></p>
+      <div class="f"><span class="f-l">Kategorie</span>${catChips('income', r.categoryId)}</div>
+      ${toggle('Von selbst zum Bargeld zählen', 'auto', r.auto, 'Aus: Finanzos fragt dich an dem Tag, ob das Geld da ist.')}${r0 ? toggle('Aktiv', 'active', r.active) : ''}`,
+    onMount: (form) => { const sync = () => backfill(form, 'nextDate', on(form, 'auto')); sync(); form.addEventListener('change', sync); },
     onSubmit: async (form) => {
-      const type = form.elements.type.value, a = amount(form, 'amount'), nd = val(form, 'nextDate'), ed = val(form, 'endDate');
-      if (!isDate(nd)) bad(form, 'nextDate', 'Wähle den nächsten Termin.');
-      if (ed && ed < nd) bad(form, 'endDate', 'Das Ende liegt vor dem nächsten Termin.');
-      const to = type === 'transfer' ? val(form, 'toAccountId') : null;
-      if (type === 'transfer' && (!to || to === val(form, 'accountId'))) bad(form, 'toAccountId', 'Wähle zwei verschiedene Konten.');
-      if (type !== 'transfer' && !val(form, 'merchant')) bad(form, 'merchant', 'Gib eine Bezeichnung ein.');
-      await commit([put('recurring', record({ ...r0, type, amount: a, merchant: val(form, 'merchant') || 'Umbuchung', categoryId: type === 'transfer' ? null : form.elements.categoryId?.value || (type === 'income' ? 'einnahme' : 'sonstiges'), accountId: val(form, 'accountId'), toAccountId: to, interval: val(form, 'interval'), nextDate: nd, anchorDay: r0 && r0.nextDate === nd ? r0.anchorDay : +nd.slice(8), endDate: ed || null, auto: on(form, 'auto'), active: r0 ? on(form, 'active') : true }))]);
+      const a = amount(form, 'amount'), nd = val(form, 'nextDate');
+      if (!val(form, 'merchant')) bad(form, 'merchant', 'Woher kommt das Geld?');
+      if (!isDate(nd)) bad(form, 'nextDate', 'Wann kommt es das nächste Mal?');
+      await commit([put('recurring', record({ ...r0, type: 'income', amount: a, merchant: val(form, 'merchant'), categoryId: form.elements.categoryId?.value || 'einnahme', accountId: cash().id, toAccountId: null, interval: val(form, 'interval'), nextDate: nd, anchorDay: r0 && r0.nextDate === nd ? r0.anchorDay : +nd.slice(8), endDate: r.endDate || null, auto: on(form, 'auto'), active: r0 ? on(form, 'active') : true }))]);
       toast('Gespeichert'); window.dispatchEvent(new Event('finanzos:due'));
     },
   });
@@ -313,79 +261,13 @@ function backfill(form, name, auto) {
   p.textContent = `Beim Speichern ${n === 1 ? 'wird 1 bereits fällige Zahlung' : `werden ${n} bereits fällige Zahlungen`} eingetragen. Soll das nicht passieren, wähle den nächsten Termin in der Zukunft.`;
 }
 
-/* ---------- Konto ---------- */
-
-export function accountForm(a0) {
-  const today = todayISO(), a = a0 || { type: 'giro', name: '', opening: null, openingDate: today, liquid: true, inTotal: true };
-  const used = a0 && (S.transactions.some((t) => t.accountId === a0.id || t.toAccountId === a0.id) || S.contracts.some((c) => c.accountId === a0.id) || S.recurring.some((r) => r.accountId === a0.id || r.toAccountId === a0.id) || S.goals.some((g) => g.accountId === a0.id));
-  const remove = async () => {
-    if (!used) { if (!(await confirmSheet({ title: `${a0.name} löschen?`, text: 'Auf diesem Konto liegen keine Buchungen.', ok: 'Konto löschen' }))) return false; await commit([del('accounts', a0.id)]); toast('Konto gelöscht'); location.hash = '#/konten'; return; }
-    if (balanceAt(S, a0, today) !== 0) { toast('Ein Konto mit Buchungen lässt sich nur archivieren, wenn der Stand 0 € ist. Buche den Rest um oder passe den Stand an.'); return false; }
-    const live = [...S.contracts.filter((c) => c.accountId === a0.id && contractRuns(c, today)), ...S.recurring.filter((r) => r.active && (r.accountId === a0.id || r.toAccountId === a0.id))];
-    if (live.length) { toast(`Noch in Verwendung: ${live.map((x) => x.provider || x.merchant).slice(0, 3).join(', ')}. Ordne sie zuerst einem anderen Konto zu.`); return false; }
-    if (!(await confirmSheet({ title: `${a0.name} archivieren?`, text: 'Das Konto verschwindet aus den Listen, alle Buchungen bleiben für Auswertungen erhalten.', ok: 'Archivieren', danger: false }))) return false;
-    await commit([put('accounts', { ...a0, archived: true, updatedAt: Date.now() })]); toast('Konto archiviert'); location.hash = '#/konten';
-  };
+/* Korrekturen und frühere Umbuchungen: nur Betrag, Datum, Notiz */
+function plainEdit(t) {
+  const adj = t.type === 'adjust';
   sheet({
-    title: a0 ? 'Konto bearbeiten' : 'Neues Konto', primary: a0 ? 'Änderungen speichern' : 'Konto anlegen',
-    danger: a0 ? (a0.archived ? { label: 'Wiederherstellen', run: async () => { await commit([put('accounts', { ...a0, archived: false, updatedAt: Date.now() })]); toast('Konto wieder aktiv'); } } : { label: icon(used ? 'archive' : 'trash-2') + (used ? 'Archivieren' : 'Löschen'), run: remove }) : null,
-    body: `${select('Kontoart', 'type', Object.entries(ACCOUNT_TYPES).map(([k, v]) => [k, v.name]), a.type)}${text('Name', 'name', a.name, { ph: 'Zum Beispiel Girokonto Sparkasse', max: 40 })}
-      ${money('<span data-op>Aktueller Stand</span>', 'opening', a.opening, { big: true, sign: true })}<p class="fine" data-ophint></p>
-      ${date('Stand vom', 'openingDate', a.openingDate, 'Buchungen ab diesem Tag verändern den Kontostand. Ältere sind im Stand schon enthalten.')}
-      ${toggle('Zählt zum verfügbaren Geld', 'liquid', a.liquid, 'Für Konten, von denen du im Alltag bezahlst.')}${toggle('Zählt zum Gesamtvermögen', 'inTotal', a.inTotal !== false)}`,
-    onMount: (form) => {
-      const el = form.elements; let auto = !a0;
-      const sync = (first) => {
-        const t = el.type.value;
-        form.querySelector('[data-op]').textContent = a0 ? 'Startstand' : t === 'kredit' ? 'Offener Betrag' : t === 'sonstige' ? 'Aktueller Wert' : 'Aktueller Stand';
-        form.querySelector('[data-ophint]').textContent = a0 ? 'Willst du nur den heutigen Stand korrigieren, nutze auf der Kontoseite „Stand anpassen“.' : t === 'kredit' ? 'Was du der Bank noch schuldest, steht mit Minus.' : 'Tippe auf das Vorzeichen, wenn das Konto im Minus ist.';
-        if (auto && !first) { el.liquid.checked = ACCOUNT_TYPES[t].liquid; if (!el.opening.value) { const neg = t === 'kredit'; el.openingSign.value = neg ? '-' : '+'; form.querySelector('.sign').textContent = neg ? '−' : '+'; } }
-      };
-      sync(true); el.type.addEventListener('change', () => sync(false)); el.liquid.addEventListener('change', () => { auto = false; });
-    },
-    onSubmit: async (form) => {
-      const type = val(form, 'type'), od = val(form, 'openingDate');
-      if (!isDate(od)) bad(form, 'openingDate', 'Wähle ein Datum.');
-      if (od > today) bad(form, 'openingDate', 'Der Stand kann nicht in der Zukunft liegen.');
-      const name = val(form, 'name') || ACCOUNT_TYPES[type].name;
-      if (S.accounts.some((x) => x.id !== a0?.id && !x.archived && x.name.toLowerCase() === name.toLowerCase())) bad(form, 'name', 'Ein Konto mit diesem Namen gibt es schon.');
-      const acc = record({ archived: false, order: S.accounts.length, ...a0, type, name, opening: signed(form, 'opening'), openingDate: od, liquid: on(form, 'liquid'), inTotal: on(form, 'inTotal') });
-      const ops = [put('accounts', acc)];
-      if (!S.settings.defaultAccount && type === 'giro') ops.push(setting('defaultAccount', acc.id));
-      await commit(ops); toast(a0 ? 'Konto geändert' : `${name} angelegt`);
-    },
-  });
-}
-
-/* Kontostand auf den echten Wert bringen */
-export function adjustForm(a) {
-  const today = todayISO(), now = balanceAt(S, a, today);
-  sheet({
-    title: 'Stand anpassen', primary: 'Stand übernehmen',
-    body: `<p>${esc(a.name)} steht in Finanzos bei <b>${eur(now, { show: true })}</b>. Wie viel ist es wirklich?</p>${money('Tatsächlicher Stand', 'real', now, { big: true, sign: true })}<p class="fine" data-diff></p>
-      <div class="f"><span class="f-l">Was ist mit der Differenz?</span>${segm('mode', [['adjust', 'Nur korrigieren'], ['count', 'Als Buchung zählen']], 'adjust')}<p class="fine" data-mode></p></div>`,
-    onMount: (form) => {
-      const sync = () => {
-        const v = parseAmount(form.elements.real.value), r = v == null ? null : form.elements.realSign.value === '-' ? -Math.abs(v) : v, d = r == null ? 0 : r - now;
-        form.querySelector('[data-diff]').textContent = r == null ? '' : d ? `Differenz: ${eur(d, { sign: true, show: true })}` : 'Keine Differenz.';
-        form.querySelector('[data-mode]').textContent = form.elements.mode.value === 'adjust' ? 'Ändert nur den Kontostand, nicht deine Einnahmen und Ausgaben.' : 'Praktisch bei Bargeld: Fehlendes Geld zählt als Ausgabe unter „Sonstiges“, zusätzliches als Einnahme.';
-      };
-      sync(); form.addEventListener('input', sync); form.addEventListener('change', sync);
-    },
-    onSubmit: async (form) => {
-      const d = signed(form, 'real') - now;
-      if (!d) { toast('Der Stand stimmt bereits'); return; }
-      const count = form.elements.mode.value === 'count';
-      const t = count ? newTx({ type: d < 0 ? 'expense' : 'income', amount: Math.abs(d), date: today, accountId: a.id, merchant: `Differenz ${a.name}`, categoryId: d < 0 ? 'sonstiges' : 'einnahme', source: 'adjust' }) : newTx({ type: 'adjust', amount: d, date: today, accountId: a.id, source: 'adjust' });
-      await commit([put('transactions', t)]); toast(`Stand angepasst um ${eur(d, { sign: true })}`, { label: 'Rückgängig', run: () => commit([del('transactions', t.id)]).catch(fail) });
-    },
-  });
-}
-function adjustEdit(t) {
-  sheet({
-    title: 'Korrektur bearbeiten', primary: 'Änderungen speichern', danger: { label: icon('trash-2') + 'Löschen', run: () => deleteTx(t) },
-    body: `<p class="fine">Eine Korrektur ändert nur den Kontostand, nicht deine Einnahmen und Ausgaben.</p>${money('Änderung', 'amount', t.amount, { big: true, sign: true })}${date('Datum', 'date', t.date)}${area('Notiz', 'note', t.note)}`,
-    onSubmit: async (form) => { const v = signed(form, 'amount'); if (!v) bad(form, 'amount', 'Gib eine Änderung ungleich 0 ein oder lösche die Korrektur.'); if (!isDate(val(form, 'date'))) bad(form, 'date', 'Wähle ein Datum.'); await commit([put('transactions', { ...t, amount: v, date: val(form, 'date'), note: val(form, 'note'), updatedAt: Date.now() })]); toast('Geändert'); },
+    title: adj ? 'Korrektur bearbeiten' : 'Übertrag bearbeiten', primary: 'Änderungen speichern', danger: { label: icon('trash-2') + 'Löschen', run: () => deleteTx(t) },
+    body: `<p class="fine">${adj ? 'Eine Korrektur ändert nur dein Bargeld, nicht deine Einnahmen und Ausgaben.' : 'Geld, das von einem früheren Konto kam oder dorthin ging. Zählt nicht als Einnahme oder Ausgabe.'}</p>${money(adj ? 'Änderung' : 'Betrag', 'amount', t.amount, { big: true, sign: adj })}${date('Datum', 'date', t.date)}${area('Notiz', 'note', t.note)}`,
+    onSubmit: async (form) => { const v = adj ? signed(form, 'amount') : amount(form, 'amount'); if (!v) bad(form, 'amount', 'Gib eine Änderung ungleich 0 ein oder lösche den Eintrag.'); if (!isDate(val(form, 'date'))) bad(form, 'date', 'Wähle ein Datum.'); await commit([put('transactions', { ...t, amount: v, date: val(form, 'date'), note: val(form, 'note'), updatedAt: Date.now() })]); toast('Geändert'); },
   });
 }
 
@@ -394,26 +276,26 @@ function adjustEdit(t) {
 const hist = (c, text) => [...(c.history || []), { date: todayISO(), text }];
 
 export function contractForm(c0, sug) {
-  if (!c0 && needAccount()) return;
-  const today = todayISO();
-  const c = c0 || { provider: sug?.name || '', amount: sug?.amount ?? null, interval: sug?.interval || 'monthly', nextPayment: sug?.next || '', payMethod: { paypal: 'PayPal', kredit: 'Kreditkarte', bar: 'Bar' }[S.accounts.find((a) => a.id === (sug?.accountId || defaultAccount().id))?.type] || 'Lastschrift', accountId: sug?.accountId || defaultAccount().id, categoryId: sug?.categoryId || 'abos', noticeValue: null, noticeUnit: 'months', termEnd: null, cancelBy: null, autoBook: true, note: '', status: 'aktiv' };
+  if (!c0 && needCash()) return;
+  const today = todayISO(), bar = cash();
+  const c = c0 || { provider: sug?.name || '', amount: sug?.amount ?? null, interval: sug?.interval || 'monthly', nextPayment: sug?.next || '', payMethod: '', accountId: bar.id, categoryId: sug?.categoryId || 'abos', noticeValue: null, noticeUnit: 'months', termEnd: null, cancelBy: null, lastOn: null, autoBook: false, note: '', status: 'aktiv' };
   sheet({
-    title: c0 ? 'Vertrag bearbeiten' : sug ? 'Als Abo übernehmen' : 'Neues Abo oder Vertrag', primary: c0 ? 'Änderungen speichern' : 'Vertrag speichern',
-    body: `${text('Anbieter', 'provider', c.provider, { ph: 'Zum Beispiel Netflix', max: 60 })}${money('Betrag', 'amount', c.amount, { big: true })}
-      <div class="two"><div>${select('Zahlungsintervall', 'interval', ivItems, c.interval)}</div><div>${date('Nächste Zahlung', 'nextPayment', c.nextPayment)}</div></div><p class="fine" data-back hidden></p><p class="fine" data-year></p>
-      <div class="two"><div>${select('Zahlungsmittel', 'payMethod', PAY_METHODS.map((p) => [p, p]), c.payMethod)}</div><div>${select('Konto oder Karte', 'accountId', accItems(c.accountId), c.accountId)}</div></div>
+    title: c0 ? 'Vertrag bearbeiten' : sug ? 'Als Vertrag übernehmen' : 'Neuer Vertrag', primary: c0 ? 'Änderungen speichern' : 'Vertrag speichern',
+    body: `${text('Name', 'provider', c.provider, { ph: 'Zum Beispiel Netflix oder Miete', max: 60 })}${money('Betrag', 'amount', c.amount, { big: true })}
+      <div class="two"><div>${select('Wie oft', 'interval', ivItems, c.interval)}</div><div>${date('Nächste Zahlung', 'nextPayment', c.nextPayment)}</div></div><p class="fine" data-back hidden></p><p class="fine" data-year></p>
+      ${toggle('Bezahle ich mit meinem Bargeld', 'cash', c.accountId !== EXTERN, 'Aus: zählt bei den Gesamtkosten mit, wird aber nicht vom Bargeld abgezogen.')}
       <div class="f"><span class="f-l">Kategorie</span>${catChips('expense', c.categoryId)}</div>
-      ${toggle('Zahlung automatisch eintragen', 'autoBook', c.autoBook, 'Aus: Finanzos fragt dich am Fälligkeitstag, ob abgebucht wurde.')}
-      ${c0 ? '' : select('Status', 'status', [['aktiv', 'Aktiv'], ['vorgemerkt', 'Kündigung vorgemerkt'], ['unbekannt', 'Unbekannt']], 'aktiv', 'Eine bestätigte Kündigung trägst du nach dem Anlegen unter „Status ändern“ ein.')}
-      <details class="opt"${c.termEnd || c.noticeValue || c.cancelBy ? ' open' : ''}><summary>Laufzeit und Kündigung</summary>
+      <details class="opt"${c.termEnd || c.noticeValue || c.cancelBy || c.lastOn || c.autoBook ? ' open' : ''}><summary>Laufzeit, Raten, Kündigung</summary>
+        ${date('Letzte Zahlung am', 'lastOn', c.lastOn, 'Für Ratenzahlungen. Danach ist der Vertrag erledigt.')}
         ${date('Laufzeit bis', 'termEnd', c.termEnd, 'Ende der Mindestlaufzeit oder nächste Verlängerung.')}
         <div class="two"><div>${f('Kündigungsfrist', `<input class="input" name="noticeValue" inputmode="numeric" value="${c.noticeValue ?? ''}" placeholder="1" maxlength="3">`)}</div><div>${select('Einheit', 'noticeUnit', [['days', 'Tage'], ['weeks', 'Wochen'], ['months', 'Monate']], c.noticeUnit || 'months')}</div></div>
-        ${date('Kündigungsdatum', 'cancelBy', c.cancelBy, 'Spätester Tag für die Kündigung. Leer lassen, dann rechnet Finanzos ihn aus Laufzeit und Frist aus.')}<p class="fine" data-by></p></details>
+        ${date('Kündigen bis', 'cancelBy', c.cancelBy, 'Leer lassen, dann rechnet Finanzos es aus Laufzeit und Frist aus.')}<p class="fine" data-by></p>
+        ${toggle('Von selbst als bezahlt eintragen', 'autoBook', c.autoBook, 'Aus: Du tippst auf „Bezahlt“, erst dann wird abgezogen.')}</details>
       ${area('Notiz', 'note', c.note)}`,
     onMount: (form) => {
       const sync = () => {
-        const a = parseAmount(val(form, 'amount')), y = form.querySelector('[data-year]');
-        y.textContent = a > 0 ? `Entspricht ${eur(yearlyOf(a, val(form, 'interval')), { show: true })} im Jahr.` : '';
+        const a = parseAmount(val(form, 'amount')), y = form.querySelector('[data-year]'), iv = val(form, 'interval'), hasDate = isDate(val(form, 'nextPayment'));
+        y.textContent = [a > 0 && !INTERVALS[iv].once ? `Das sind ${eur(yearlyOf(a, iv), { show: true })} im Jahr.` : '', hasDate ? '' : 'Ohne Datum kann ich dich nicht erinnern.'].filter(Boolean).join(' ');
         backfill(form, 'nextPayment', on(form, 'autoBook'));
         const by = cancelBy({ termEnd: val(form, 'termEnd') || null, cancelBy: val(form, 'cancelBy') || null, noticeValue: +val(form, 'noticeValue') || 0, noticeUnit: val(form, 'noticeUnit') });
         form.querySelector('[data-by]').textContent = by ? `Spätestens kündigen am ${dateLong(by)}.` : '';
@@ -421,17 +303,18 @@ export function contractForm(c0, sug) {
       sync(); form.addEventListener('input', sync); form.addEventListener('change', sync);
     },
     onSubmit: async (form) => {
-      const provider = val(form, 'provider'); if (!provider) bad(form, 'provider', 'Wie heißt der Anbieter?');
-      const a = amount(form, 'amount'), np = val(form, 'nextPayment');
-      if (!isDate(np)) bad(form, 'nextPayment', 'Wann wird das nächste Mal abgebucht?');
+      const provider = val(form, 'provider'); if (!provider) bad(form, 'provider', 'Wie heißt der Vertrag?');
+      const a = amount(form, 'amount'), np = val(form, 'nextPayment') || null, interval = val(form, 'interval'), last = val(form, 'lastOn') || null;
+      if (np && !isDate(np)) bad(form, 'nextPayment', 'Wann musst du das nächste Mal bezahlen?');
+      if (!np && INTERVALS[interval].once) bad(form, 'nextPayment', 'Bis wann musst du das bezahlen?');
+      if (last && np && last < np) bad(form, 'lastOn', 'Die letzte Zahlung liegt vor der nächsten.');
       const nv = val(form, 'noticeValue'); if (nv && !/^\d+$/.test(nv)) bad(form, 'noticeValue', 'Gib eine ganze Zahl ein.');
-      const interval = val(form, 'interval');
-      if (!c0 && S.contracts.some((x) => sameName(x.provider, provider) && x.amount === a && contractRuns(x, today)) && !(await confirmSheet({ title: 'Schon vorhanden?', text: `Es gibt bereits einen laufenden Vertrag „${provider}“ mit diesem Betrag. Trotzdem noch einen anlegen?`, ok: 'Trotzdem anlegen', danger: false }))) return false;
-      const o = { provider, amount: a, interval, nextPayment: np, anchorDay: c0 && c0.nextPayment === np && c0.interval === interval ? c0.anchorDay : +np.slice(8), payMethod: val(form, 'payMethod'), accountId: val(form, 'accountId'), categoryId: form.elements.categoryId?.value || 'abos', autoBook: on(form, 'autoBook'), termEnd: val(form, 'termEnd') || null, noticeValue: nv ? +nv : null, noticeUnit: val(form, 'noticeUnit'), cancelBy: val(form, 'cancelBy') || null, note: val(form, 'note') };
-      let h = c0?.history || [{ date: today, text: sug ? `Aus ${plural(sug.count, 'Buchung', 'Buchungen')} erkannt und bestätigt` : 'Vertrag angelegt' }];
+      if (!c0 && S.contracts.some((x) => sameName(x.provider, provider) && x.amount === a && contractRuns(x, today)) && !(await confirmSheet({ title: 'Schon vorhanden?', text: `„${provider}“ mit diesem Betrag gibt es schon. Trotzdem noch einmal anlegen?`, ok: 'Trotzdem anlegen', danger: false }))) return false;
+      const o = { provider, amount: a, interval, nextPayment: np, anchorDay: !np ? null : c0 && c0.nextPayment === np && c0.interval === interval ? c0.anchorDay : +np.slice(8), accountId: on(form, 'cash') ? cash().id : EXTERN, categoryId: form.elements.categoryId?.value || 'abos', autoBook: on(form, 'autoBook'), termEnd: val(form, 'termEnd') || null, noticeValue: nv ? +nv : null, noticeUnit: val(form, 'noticeUnit'), cancelBy: val(form, 'cancelBy') || null, lastOn: last, note: val(form, 'note') };
+      let h = c0?.history || [{ date: today, text: sug ? `Aus ${plural(sug.count, 'Eintrag', 'Einträgen')} erkannt und bestätigt` : 'Vertrag angelegt' }];
       if (c0 && (c0.amount !== a || c0.interval !== interval)) h = [...h, { date: today, text: `Betrag geändert: ${eur(c0.amount, { show: true })} ${INTERVALS[c0.interval].per} auf ${eur(a, { show: true })} ${INTERVALS[interval].per}` }];
       if (c0 && cancelBy(c0) !== cancelBy({ ...c0, ...o })) h = [...h, { date: today, text: 'Laufzeit oder Kündigungsfrist geändert' }];
-      const nc = record({ usage: null, cancelledOn: null, endsOn: null, status: val(form, 'status') || 'aktiv', ...c0, ...o, history: h });
+      const nc = record({ usage: null, cancelledOn: null, endsOn: null, status: 'aktiv', payMethod: '', ...c0, ...o, history: h });
       const ops = [put('contracts', nc)];
       if (sug) for (const t of S.transactions) if (sug.txIds.includes(t.id)) ops.push(put('transactions', { ...t, contractId: nc.id, updatedAt: Date.now() }));
       await commit(ops); toast(c0 ? 'Vertrag geändert' : `${provider} gespeichert`); window.dispatchEvent(new Event('finanzos:due'));
@@ -456,8 +339,8 @@ export function statusForm(c) {
         if (!isDate(o.endsOn)) bad(form, 'endsOn', 'Das Enddatum steht in der Bestätigung.');
       } else if (s === 'aktiv' || s === 'vorgemerkt' || s === 'unbekannt') { o.cancelledOn = null; o.endsOn = null; }
       if (s === c.status && (o.endsOn ?? null) === (c.endsOn ?? null) && (o.cancelledOn ?? null) === (c.cancelledOn ?? null)) return;
-      const back = c.status === 'abgelaufen' && s !== 'abgelaufen' && c.nextPayment < today;
-      if (back) { let n = c.nextPayment; while (n < today) n = nextDate(n, c.interval, c.anchorDay); o.nextPayment = n; }
+      const back = c.status === 'abgelaufen' && s !== 'abgelaufen' && c.nextPayment && c.nextPayment < today;
+      if (back && !INTERVALS[c.interval].once) { let n = c.nextPayment; while (n < today) n = nextDate(n, c.interval, c.anchorDay); o.nextPayment = n; }
       const h = s === 'gekuendigt' ? `Kündigung bestätigt am ${dateLong(o.cancelledOn)}, Vertragsende ${dateLong(o.endsOn)}` : `Status: ${CONTRACT_STATUS[s].name}`;
       await commit([put('contracts', { ...c, ...o, history: hist(c, h), updatedAt: Date.now() })]); toast(`${c.provider}: ${CONTRACT_STATUS[s].name}`); window.dispatchEvent(new Event('finanzos:due'));
     },
@@ -485,23 +368,19 @@ export function budgetForm(id, isNew) {
 /* ---------- Sparziel ---------- */
 
 export function goalForm(g0) {
-  const today = todayISO(), g = g0 || { name: '', target: null, date: null, monthly: null, accountId: null };
-  const free = S.accounts.filter((a) => !a.archived && (a.id === g.accountId || !S.goals.some((x) => x.accountId === a.id)));
+  const today = todayISO(), g = g0 || { name: '', target: null, date: null, monthly: null };
   sheet({
     title: g0 ? 'Sparziel bearbeiten' : 'Neues Sparziel', primary: 'Sparziel speichern',
-    danger: g0 ? { label: icon('trash-2') + 'Löschen', run: async () => { if (!(await confirmSheet({ title: `${g0.name} löschen?`, text: 'Das Ziel und seine Einzahlungsliste werden entfernt. Deine Kontostände bleiben gleich.', ok: 'Löschen' }))) return false; await commit([del('goals', g0.id)]); location.hash = '#/ziele'; toast('Sparziel gelöscht'); } } : null,
+    danger: g0 ? { label: icon('trash-2') + 'Löschen', run: async () => { if (!(await confirmSheet({ title: `${g0.name} löschen?`, text: 'Das Ziel und seine Einzahlungsliste werden entfernt. Dein Bargeld bleibt gleich.', ok: 'Löschen' }))) return false; await commit([del('goals', g0.id)]); location.hash = '#/ziele'; toast('Sparziel gelöscht'); } } : null,
     body: `${text('Name', 'name', g.name, { ph: 'Zum Beispiel Urlaub oder Notgroschen', max: 40 })}${money('Zielbetrag', 'target', g.target, { big: true })}
       ${g0 ? '' : money('Schon gespart (optional)', 'start', null, { cls: 'start' })}
-      ${date('Wunschtermin (optional)', 'date', g.date)}${money('Geplante Rate pro Monat (optional)', 'monthly', g.monthly)}
-      ${select('Fortschritt aus', 'accountId', [['', 'eigenen Einzahlungen'], ...free.map((a) => [a.id, `Kontostand ${a.name}`])], g.accountId || '', 'Hast du ein eigenes Konto für dieses Ziel, zählt dessen Stand automatisch.')}`,
-    onMount: (form) => { const sync = () => { const s = form.querySelector('.start'); if (s) s.hidden = !!form.elements.accountId.value; }; sync(); form.addEventListener('change', sync); },
+      ${date('Wunschtermin (optional)', 'date', g.date)}${money('Geplante Rate pro Monat (optional)', 'monthly', g.monthly)}`,
     onSubmit: async (form) => {
       const name = val(form, 'name'); if (!name) bad(form, 'name', 'Gib deinem Ziel einen Namen.');
       const target = amount(form, 'target'), d = val(form, 'date'), mo = val(form, 'monthly'), st = form.elements.start ? val(form, 'start') : '';
       if (d && d <= today && d !== g0?.date) bad(form, 'date', 'Der Wunschtermin muss in der Zukunft liegen.');
-      const acc = val(form, 'accountId') || null;
-      const deposits = g0?.deposits || (st && !acc ? [{ id: uid(), date: today, amount: amount(form, 'start') }] : []);
-      await commit([put('goals', record({ ...g0, name, target, date: d || null, monthly: mo ? amount(form, 'monthly') : null, accountId: acc, deposits }))]); toast('Sparziel gespeichert');
+      const deposits = g0?.deposits || (st ? [{ id: uid(), date: today, amount: amount(form, 'start') }] : []);
+      await commit([put('goals', record({ ...g0, name, target, date: d || null, monthly: mo ? amount(form, 'monthly') : null, accountId: null, deposits }))]); toast('Sparziel gespeichert');
     },
   });
 }
@@ -533,7 +412,7 @@ export function categoryForm(c0) {
     const others = S.categories.filter((x) => x.kind === c0.kind && x.id !== c0.id && !x.archived), fallback = c0.kind === 'income' ? 'einnahme' : 'sonstiges';
     return new Promise((res) => sheet({
       title: `${c0.name} löschen?`, primary: 'Löschen', cls: 'ask-danger',
-      body: n ? `<p>${plural(n, 'Buchung verwendet', 'Buchungen verwenden')} diese Kategorie.</p>${select('Verschieben nach', 'to', others.map((x) => [x.id, x.name]), fallback)}` : '<p>Keine Buchung verwendet diese Kategorie.</p>',
+      body: n ? `<p>${plural(n, 'Eintrag verwendet', 'Einträge verwenden')} diese Kategorie.</p>${select('Verschieben nach', 'to', others.map((x) => [x.id, x.name]), fallback)}` : '<p>Kein Eintrag verwendet diese Kategorie.</p>',
       onSubmit: async (form) => {
         const to = n ? val(form, 'to') : fallback, now = Date.now(), mv = (x) => ({ ...x, categoryId: to, updatedAt: now });
         await commit([del('categories', c0.id), ...S.transactions.filter((t) => t.categoryId === c0.id).map((t) => put('transactions', mv(t))), ...S.contracts.filter((x) => x.categoryId === c0.id).map((x) => put('contracts', mv(x))), ...S.recurring.filter((x) => x.categoryId === c0.id).map((x) => put('recurring', mv(x))), ...(S.budgets.some((b) => b.id === c0.id) ? [del('budgets', c0.id)] : [])]);
@@ -562,28 +441,44 @@ export function categoryForm(c0) {
 export function filterForm(F, apply) {
   sheet({
     title: 'Filter', primary: 'Anwenden',
-    body: `${select('Konto', 'account', [['', 'Alle Konten'], ...S.accounts.map((a) => [a.id, a.name])], F.account)}${select('Kategorie', 'category', [['', 'Alle Kategorien'], ...S.categories.map((c) => [c.id, c.name])], F.category)}
+    body: `${select('Kategorie', 'category', [['', 'Alle Kategorien'], ...S.categories.map((c) => [c.id, c.name])], F.category)}
       <div class="two"><div>${date('Von', 'from', F.from)}</div><div>${date('Bis', 'to', F.to)}</div></div>
       <div class="two"><div>${money('Betrag ab', 'min', F.min)}</div><div>${money('Betrag bis', 'max', F.max)}</div></div>`,
     onSubmit: (form) => {
       const from = val(form, 'from'), to = val(form, 'to'), num = (n) => { const s = val(form, n); if (!s) return null; const v = parseAmount(s); if (v == null) bad(form, n, 'Diesen Betrag kann ich nicht lesen.'); return Math.abs(v); };
       if (from && to && from > to) bad(form, 'to', '„Bis“ liegt vor „Von“.');
-      apply({ account: val(form, 'account'), category: val(form, 'category'), from, to, min: num('min'), max: num('max') });
+      apply({ category: val(form, 'category'), from, to, min: num('min'), max: num('max') });
     },
   });
 }
 
-/* Offene Zahlung bestätigen oder überspringen */
-export async function resolveDue(kind, id, book) {
+/* Rechnung bezahlen, Geldeingang bestätigen oder Termin überspringen */
+export async function resolveDue(kind, id, book, how = null) {
   const today = todayISO(), store = kind === 'contract' ? 'contracts' : 'recurring', x = S[store].find((r) => r.id === id);
   if (!x) return;
-  const key = kind === 'contract' ? 'nextPayment' : 'nextDate', d = x[key], nd = nextDate(d, x.interval, x.anchorDay), ops = [put(store, { ...x, [key]: nd, active: kind === 'recurring' && x.endDate && nd > x.endDate ? false : x.active, updatedAt: Date.now() })];
-  let t = null;
-  if (book) {
-    t = kind === 'contract' ? newTx({ amount: x.amount, date: d, accountId: x.accountId, merchant: x.provider, categoryId: x.categoryId, contractId: id }) : newTx({ type: x.type, amount: x.amount, date: d, accountId: x.accountId, toAccountId: x.toAccountId, merchant: x.merchant, categoryId: x.categoryId, recurringId: id });
-    ops.push(put('transactions', t));
+  if (kind === 'contract') {
+    if (!x.nextPayment) return;
+    const bar = cash(), have = bar ? balanceAt(S, bar, today) : 0;
+    /* Reicht das Bargeld nicht, zuerst fragen, womit bezahlt wurde */
+    if (book && !how && x.accountId === bar?.id && have < x.amount) return void sheet({
+      title: `${x.provider} bezahlt?`, primary: 'Eintragen',
+      body: `<p>In bar hast du ${eur(have, { show: true })}, die Rechnung kostet ${eur(x.amount, { show: true })}.</p><div class="f pick" role="radiogroup"><label class="on"><input type="radio" name="how" value="${EXTERN}" checked><span><b>Anders bezahlt</b><small>Zum Beispiel vom Konto. Dein Bargeld bleibt gleich.</small></span></label><label><input type="radio" name="how" value="bar"><span><b>Doch vom Bargeld</b><small>Dein Bargeld steht danach im Minus, bis du es zählst.</small></span></label></div>`,
+      onSubmit: async (form) => { await resolveDue(kind, id, true, form.elements.how.value); },
+    });
+    const c = paid(x, today, !book), ops = [put('contracts', c)]; let t = null;
+    if (book) { t = newTx({ amount: x.amount, date: today, accountId: how === EXTERN ? EXTERN : x.accountId, merchant: x.provider, categoryId: x.categoryId, contractId: id }); ops.push(put('transactions', t)); }
+    await commit(ops);
+    const back = { label: 'Rückgängig', run: () => commit([put('contracts', x), ...(t ? [del('transactions', t.id)] : [])]).then(() => { hideIsland(); toast('Zurückgenommen'); }).catch(fail) };
+    if (!book) return void toast(c.nextPayment ? `Übersprungen, nächstes Mal am ${dateLong(c.nextPayment)}` : 'Übersprungen und erledigt', back);
+    const a = afterBuy(S, today); ripple();
+    return void island({ title: `${x.provider} ist bezahlt`, text: [t.accountId === bar?.id ? a.text : `${eur(x.amount, { show: !S.settings.hideAmounts })} eingetragen`, c.nextPayment ? `nächstes Mal am ${dateLong(c.nextPayment)}` : 'damit erledigt'].join(', '), icon: 'check', level: 'good', ms: 5200, action: back });
   }
+  const nd = nextDate(x.nextDate, x.interval, x.anchorDay), ops = [put('recurring', { ...x, nextDate: nd, active: x.endDate && nd > x.endDate ? false : x.active, updatedAt: Date.now() })];
+  let t = null;
+  if (book) { t = newTx({ type: 'income', amount: x.amount, date: today, accountId: x.accountId, merchant: x.merchant, categoryId: x.categoryId, recurringId: id }); ops.push(put('transactions', t)); }
   await commit(ops);
-  toast(book ? 'Zahlung eingetragen' : `Übersprungen, nächste am ${dateLong(nd)}`, { label: 'Rückgängig', run: () => commit([put(store, x), ...(t ? [del('transactions', t.id)] : [])]).catch(fail) });
+  const back = { label: 'Rückgängig', run: () => commit([put('recurring', x), ...(t ? [del('transactions', t.id)] : [])]).then(() => { hideIsland(); toast('Zurückgenommen'); }).catch(fail) };
+  if (!book) return void toast(`Übersprungen, nächstes Mal am ${dateLong(nd)}`, back);
+  ripple(); island({ title: afterBuy(S, today).text, text: `${eur(x.amount, { show: !S.settings.hideAmounts })} ${x.merchant} dazu`, icon: 'hand-coins', action: back });
 }
 export const subKey = normKey;

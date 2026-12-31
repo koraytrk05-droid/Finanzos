@@ -127,9 +127,10 @@ export const DAYS = ['Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 
 export const monthName = (ym, year = true) => { const [y, m] = ymd(ym + '-01'); return MONTHS[m - 1] + (year ? ' ' + y : ''); };
 export const monthShort = (ym) => MON[+ym.slice(5, 7) - 1];
 export function dateLong(s) { const [y, m, d] = ymd(s); return `${d}. ${MONTHS[m - 1]} ${y}`; }
+/* Das Jahr steht nur dabei, wenn es sonst missverständlich wäre */
 export function dateShort(s, today) {
-  const [y, m, d] = ymd(s);
-  return `${d}.${NB}${MON[m - 1]}` + (today && today.slice(0, 4) === String(y) ? '' : `${NB}${y}`);
+  const [y, m, d] = ymd(s), near = today && (y === +today.slice(0, 4) || Math.abs(daysBetween(today, s)) <= 120);
+  return `${d}.${NB}${MON[m - 1]}${near ? '' : NB + y}`;
 }
 export function dayLabel(s, today) {
   const n = daysBetween(s, today);

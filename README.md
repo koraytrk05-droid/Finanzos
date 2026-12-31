@@ -4,7 +4,7 @@ Persönliche Finanz-App für das iPhone. Läuft kostenlos über GitHub Pages und
 
 **Hier liegt nur der Programmcode, also die leere Hülle.** Alle Finanzdaten bleiben auf dem iPhone, auf dem sie eingetragen wurden. Jede Person, die den Link öffnet, startet mit einer eigenen, leeren App.
 
-**Wichtig:** Lade niemals ein Backup oder einen Kontoauszug in dieses Repository hoch. Es ist öffentlich.
+**Wichtig:** Lade niemals ein Backup in dieses Repository hoch. Es ist öffentlich.
 
 ## Installieren
 
@@ -19,9 +19,12 @@ Persönliche Finanz-App für das iPhone. Läuft kostenlos über GitHub Pages und
 - **Kein Abfluss:** Eine Content Security Policy verbietet jede Verbindung zu fremden Servern.
 - **Grenze:** Ohne festgelegten Code kann jeder die App öffnen, der das entsperrte iPhone in der Hand hat. Ein vergessener Code lässt sich nicht zurücksetzen, dann hilft nur ein Backup.
 
-## Bank
+## Verträge und Erinnerungen
 
-Kontoauszüge (CSV, Excel, CAMT) von Sparkasse, Revolut, N26, ING, DKB, Volksbank, Commerzbank, PayPal und vielen anderen liest die App direkt auf dem iPhone ein. Eine automatische Verbindung ist nicht enthalten: Sie braucht einen geheimen Schlüssel, der in öffentlichem Code nichts zu suchen hat, und deshalb einen privaten Server je Person.
+- Verträge kommen als Screenshot oder als Text in die App. Die Texterkennung läuft vollständig auf dem iPhone, Bilder werden weder gespeichert noch verschickt. Sie ist etwa 5 MB groß und wird erst beim ersten Screenshot geladen, danach geht es offline.
+- Ab ein bis drei Tagen vor dem Zahltag erinnert die App bei jedem Öffnen, bis „Bezahlt“ getippt wurde.
+- Eine Web-App ohne eigenen Server kann keine Mitteilungen senden, solange sie geschlossen ist. Dafür lassen sich die Rechnungen als Liste kopieren oder als Kalenderdatei weitergeben.
+- Eine Bankverbindung gibt es nicht. Gerechnet wird nur mit Bargeld und Verträgen.
 
 ## Dateien
 
@@ -33,11 +36,15 @@ Kontoauszüge (CSV, Excel, CAMT) von Sparkasse, Revolut, N26, ING, DKB, Volksban
 | `hud.js` | Übersicht mit Zifferblatt |
 | `fx.js` | Animationen: WebGL-Zifferblatt, rollende Zahlen, Meldungen |
 | `buy.js` | Schnellkauf und Bargeld zählen |
+| `add.js` | Verträge hinzufügen, per Screenshot oder Text |
+| `scan.js` | Erkennt Name, Betrag, Rhythmus und Zahltag in Text |
+| `ocr.js`, Ordner `ocr` | Texterkennung für Bilder (Tesseract, Apache-2.0) |
+| `remind.js` | Kalenderdatei und Liste zum Kopieren |
+| `umzug.js` | Stellt Daten aus Version 1 und 2 um |
 | `coach.js` | Erinnerungen, angepasst an Stand, Uhrzeit und Ton |
-| `options.js` | Anpassen, Schutz, Bank, Bargeld |
+| `options.js` | Anpassen, Schutz, Bargeld |
 | `views.js`, `forms.js` | Übrige Seiten und Eingabeblätter |
 | `lock.js`, `lockui.js` | Verschlüsselung und Sperrbildschirm |
-| `bank.js` | Kontoauszüge lesen, Doppelte erkennen |
 | `store.js`, `db.js` | Datenhaltung, Backup, IndexedDB |
 | `engine.js` | Rechenkern |
 | `parser.js` | Erkennt Sätze wie „35 € bei REWE“ |
@@ -47,9 +54,9 @@ Kontoauszüge (CSV, Excel, CAMT) von Sparkasse, Revolut, N26, ING, DKB, Volksban
 
 ## So rechnet Finanzos
 
-- **Heute übrig:** Geld auf Alltagskonten minus geplante Zahlungen minus Puffer, geteilt durch die Tage bis zum nächsten Geldeingang (sonst bis Monatsende), minus heutige Ausgaben. Ein Monatsbudget begrenzt zusätzlich. Alternativ gilt ein festes Tageslimit.
-- **Startstand:** Buchungen ab dem Tag des Startstands verändern den Kontostand. Ältere zählen nur in Auswertungen.
-- **Umbuchungen** ändern zwei Kontostände, nie Einnahmen oder Ausgaben.
+- **Bargeld:** Startbetrag plus alles Bekommene, minus alle Käufe und bezahlten Rechnungen.
+- **Bleibt übrig:** Bargeld minus alle Rechnungen der nächsten 30 Tage. Angekündigtes Geld zählt erst, wenn es da ist.
+- **Alle Rechnungen im Monat:** Jeder Vertrag wird auf den Monat umgerechnet, ein Jahresbeitrag also durch zwölf geteilt. Einmalige Rechnungen zählen nur bei den nächsten 30 Tagen.
 - **Gekündigt** ist ein Vertrag nur mit eingetragener Bestätigung.
 
 ## Aktualisieren
